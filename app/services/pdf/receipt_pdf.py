@@ -24,6 +24,9 @@ C_STAMP_LINE = HexColor("#AAAAAA")
 C_CUT_LINE   = HexColor("#BBBBBB")
 C_TEXT_SUB   = HexColor("#555555")
 
+# 但し書きの折り返し文字数
+TADA_WRAP_CHARS = 20
+
 
 def _seal_source(seal_image):
     return seal_image_reader(seal_image)
@@ -208,30 +211,36 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
     avail_w    = (x0 + w - P) - text_x
 
     if desc:
+        # 20文字ごとに折り返す。1行が枠からはみ出す場合のみ文字サイズを下げる。
+        d_lines = [desc[i:i + TADA_WRAP_CHARS]
+                   for i in range(0, len(desc), TADA_WRAP_CHARS)]
         for tada_fs in (10, 9.5, 9, 8.5, 8, 7.5, 7, 6.5, 6):
             prefix_w = stringWidth(tada_label, FONT_NORMAL, tada_fs)
-            d_lines  = _wrap_to_lines(desc, FONT_NORMAL, tada_fs, avail_w - prefix_w)
-            if len(d_lines) <= 2:
+            if max(stringWidth(l, FONT_NORMAL, tada_fs) for l in d_lines) <= avail_w - prefix_w:
                 break
-        else:
-            tada_fs = 6.0
-            prefix_w = stringWidth(tada_label, FONT_NORMAL, tada_fs)
-            d_lines  = _wrap_to_lines(desc, FONT_NORMAL, tada_fs, avail_w - prefix_w)[:2]
     else:
         tada_fs, d_lines = 10, []
         prefix_w = stringWidth(tada_label, FONT_NORMAL, tada_fs)
 
-    TADA_LINE_H = 6.5 * mm
     tada_n_lines = max(1, len(d_lines))
+    lower_natural_h = max(
+        _naiwa_row_count(inv_lines) * 5.0 * mm,
+        _company_info_natural_height(company, seal_image))
+    fixed_h = TM + TITLE_H + NAME_H + AMT_H + UEKI_H + SEP_GAP + lower_natural_h
+
+    # 2行までは従来の行間。3行以上は枠内に収まるよう行間（と文字サイズ）を詰める。
+    if tada_n_lines <= 2:
+        TADA_LINE_H = 6.5 * mm
+    else:
+        for TADA_LINE_H in (5.0 * mm, 4.5 * mm, 4.0 * mm, 3.6 * mm):
+            if h - fixed_h - TADA_LINE_H * tada_n_lines >= 2.0 * mm:
+                break
+        tada_fs = min(tada_fs, TADA_LINE_H / 1.25)
     TADA_H = TADA_LINE_H * tada_n_lines
 
     # ── 枠の上下中央に近づける：内容量に対して枠が広いぶんを
     #    上下に等分の余白として振り分ける（狭いときは詰めて崩れないようにする） ──
-    top_block_h = TM + TITLE_H + NAME_H + AMT_H + TADA_H + UEKI_H + SEP_GAP
-    lower_natural_h = max(
-        _naiwa_row_count(inv_lines) * 5.0 * mm,
-        _company_info_natural_height(company, seal_image))
-    slack = h - top_block_h - lower_natural_h
+    slack = h - fixed_h - TADA_H
     shift = max(0.0, slack / 2)
 
     cur = top - TM - shift
