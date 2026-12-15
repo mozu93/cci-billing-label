@@ -181,4 +181,4 @@ def test_tada_gaki_wraps_every_20_chars(tmp_path):
     text = PdfReader(out).pages[0].extract_text()
     runs = [ln.count("あ") for ln in text.splitlines() if "あ" in ln]
     assert max(runs) == 20          # 1行目は20文字
-    assert sum(runs) == 30          # 残り10文字が次の行
+    assert runs[:2] == [20, 10]     # 原本：20文字＋残り10文字（控えにも同じ内容が出る）
