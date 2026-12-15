@@ -165,12 +165,12 @@ def test_generate_receipt_originals_pdf_packs_two_per_page(db_session):
         os.unlink(path)
 
 
-def test_tada_gaki_wraps_every_20_chars(tmp_path):
-    """但し書きは20文字で折り返す（21文字目は次の行になる）。"""
+def test_tada_gaki_wraps_every_25_chars(tmp_path):
+    """但し書きは25文字で折り返す（26文字目は次の行になる）。"""
     from types import SimpleNamespace as NS
     from datetime import datetime
     from app.services.pdf.receipt_pdf import generate_receipt_pdf, TADA_WRAP_CHARS
-    assert TADA_WRAP_CHARS == 20
+    assert TADA_WRAP_CHARS == 25
     line = NS(item_name="あ" * 30, unit_price=1000, quantity=1, unit="式",
               tax_rate=10, line_total=1000)
     iss = NS(doc_number="RCP-202612-0001", issued_at=datetime.now(),
@@ -180,5 +180,5 @@ def test_tada_gaki_wraps_every_20_chars(tmp_path):
     generate_receipt_pdf(iss, _company(), out)
     text = PdfReader(out).pages[0].extract_text()
     runs = [ln.count("あ") for ln in text.splitlines() if "あ" in ln]
-    assert max(runs) == 20          # 1行目は20文字
-    assert runs[:2] == [20, 10]     # 原本：20文字＋残り10文字（控えにも同じ内容が出る）
+    assert max(runs) == 25          # 1行目は25文字
+    assert runs[:2] == [25, 5]      # 原本：25文字＋残り5文字（控えにも同じ内容が出る）

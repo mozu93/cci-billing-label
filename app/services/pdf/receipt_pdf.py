@@ -25,7 +25,7 @@ C_CUT_LINE   = HexColor("#BBBBBB")
 C_TEXT_SUB   = HexColor("#555555")
 
 # 但し書きの折り返し文字数
-TADA_WRAP_CHARS = 20
+TADA_WRAP_CHARS = 25
 
 
 def _seal_source(seal_image):
@@ -204,7 +204,7 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
     avail_w    = (x0 + w - P) - text_x
 
     if desc:
-        # 20文字ごとに折り返す。1行が枠からはみ出す場合のみ文字サイズを下げる。
+        # 25文字ごとに折り返す。1行が枠からはみ出す場合のみ文字サイズを下げる。
         d_lines = [desc[i:i + TADA_WRAP_CHARS]
                    for i in range(0, len(desc), TADA_WRAP_CHARS)]
         for tada_fs in (10, 9.5, 9, 8.5, 8, 7.5, 7, 6.5, 6):
