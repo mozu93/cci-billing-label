@@ -1,6 +1,6 @@
 # tests/test_issuance_from_project_hides_empty_columns.py
 """請求書・領収書を発行する名簿：フリガナ・所属など任意項目が空なら列を隠す。"""
-from app.ui.issuance_from_project import COL_KANA, COL_DEPT, COL_NUM
+from app.ui.issuance_from_project import COL_KANA
 
 
 def _project_with_members(kana_values):

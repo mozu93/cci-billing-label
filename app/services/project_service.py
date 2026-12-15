@@ -312,7 +312,7 @@ def get_project_progress_bulk(session: Session, projects: list) -> dict[int, dic
                 .filter(Issuance.project_member_id.in_(pm_ids),
                         Issuance.status.in_(["発行済み", "支払済み"]))
                 .all())
-        for pm_id, doc_type, status in rows:
+        for pm_id, doc_type, _status in rows:
             pid = pm_project[pm_id]
             if doc_type == "receipt":
                 pm_has_receipt.setdefault(pid, set()).add(pm_id)

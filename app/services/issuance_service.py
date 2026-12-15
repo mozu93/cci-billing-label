@@ -589,7 +589,7 @@ def get_latest_issuance_for_member(session: Session, project_member_id: int,
     """名簿会員の、その種別で最も新しい発行データを返す。"""
     return (session.query(Issuance)
             .filter_by(project_member_id=project_member_id, doc_type=doc_type)
-            .order_by(Issuance.created_at.desc())
+            .order_by(Issuance.created_at.desc(), Issuance.id.desc())
             .first())
 
 
@@ -607,7 +607,7 @@ def get_latest_issuances_for_members(session: Session, project_member_ids,
     rows = (session.query(Issuance)
             .filter(Issuance.project_member_id.in_(pm_ids),
                     Issuance.doc_type == doc_type)
-            .order_by(Issuance.created_at.desc())
+            .order_by(Issuance.created_at.desc(), Issuance.id.desc())
             .all())
     result: dict[int, Issuance] = {}
     for iss in rows:
