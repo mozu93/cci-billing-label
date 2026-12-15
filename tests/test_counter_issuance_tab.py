@@ -561,3 +561,16 @@ def test_simplified_tab_has_honorific_choice(qtbot, memory_db):
     # 印刷オプション：控え・A4に4枚
     assert hasattr(w, "_copy_chk") and hasattr(w, "_a4_chk")
     assert not hasattr(normal, "_a4_chk")
+
+
+def test_simplified_tab_issue_date_defaults_today_and_no_cut_lines(qtbot, memory_db, tmp_path):
+    """簡易インボイスの発行日は既定で今日。A4に4面のPDFには破線を描かない。"""
+    from PyQt6.QtCore import QDate
+    from app.ui.issuance_counter import IssuanceCounterWidget
+    w = IssuanceCounterWidget("receipt", simplified=True)
+    qtbot.addWidget(w)
+    assert w._issue_date.date() == QDate.currentDate()
+    import inspect
+    from app.services.pdf import receipt_pdf
+    src = inspect.getsource(receipt_pdf.generate_receipts_a4_pdf)
+    assert "setDash" not in src

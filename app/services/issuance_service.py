@@ -320,7 +320,9 @@ def create_direct_issuance(session: Session, lines_data: list[dict],
                             seal_image_id: int | None = None,
                             show_recipient_person: bool = True,
                             due_date=None,
-                            recipient_honorific: str = "") -> Issuance:
+                            recipient_honorific: str = "",
+                            issued_on: date | None = None) -> Issuance:
+    """issued_on: 発行日（領収書の日付・入金日）。未指定なら今日。"""
     from app.database.models import Project
     sys_proj = (session.query(Project)
                 .filter_by(name=project_name, project_type="counter")
@@ -336,6 +338,7 @@ def create_direct_issuance(session: Session, lines_data: list[dict],
     doc_number = get_next_doc_number(session, doc_type, fiscal_year, month)
     total = sum(int(l["unit_price"]) * int(l["quantity"]) for l in lines_data)
     now = datetime.now()
+    issued_at = datetime.combine(issued_on, now.time()) if issued_on else now
     # 領収書は入金済みの証憑なので、発行と同時に入金を記録し「支払済み」にする。
     # 請求書はその場では未入金なので「発行済み」のまま。
     is_receipt = doc_type == "receipt"
@@ -354,7 +357,7 @@ def create_direct_issuance(session: Session, lines_data: list[dict],
         doc_number=doc_number,
         status="支払済み" if is_receipt else "発行済み",
         amount=total,
-        issued_at=now,
+        issued_at=issued_at,
         due_date=due_date,
         staff_id=staff_id,
         staff_name=staff_name,
@@ -381,7 +384,7 @@ def create_direct_issuance(session: Session, lines_data: list[dict],
     if is_receipt:
         session.add(Payment(
             issuance_id=issuance.id,
-            payment_date=now.date(),
+            payment_date=issued_at.date(),
             amount=total,
             payment_method="現金",
             staff_id=staff_id,

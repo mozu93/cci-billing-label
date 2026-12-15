@@ -148,14 +148,7 @@ def generate_receipts_a4_pdf(issuances: list, company, output_path: str,
                       col * slot_w + margin,
                       page_h - (row + 1) * slot_h + margin,
                       draw_w, draw_h, is_copy=is_copy)
-        # 切り取り線（中央の縦横）
-        c.saveState()
-        c.setStrokeColor(C_CUT_LINE)
-        c.setLineWidth(0.4)
-        c.setDash([3, 3], 0)
-        c.line(slot_w, 0, slot_w, page_h)
-        c.line(0, slot_h, page_w, slot_h)
-        c.restoreState()
+        # A4に4面のときは切り取り線（破線）を印刷しない
         c.showPage()
     c.save()
     return output_path

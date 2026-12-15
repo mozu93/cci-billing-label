@@ -739,3 +739,20 @@ def test_get_latest_issuances_for_members_omits_members_without_issuance(db_sess
     proj, tmpl, pm = _setup(db_session)
     assert get_latest_issuances_for_members(db_session, [pm.id], "invoice") == {}
     assert get_latest_issuances_for_members(db_session, [], "invoice") == {}
+
+
+def test_create_direct_issuance_with_custom_issue_date(db_session):
+    """発行日を指定すると、領収書の日付と入金日がその日になる。"""
+    from datetime import date
+    from app.services.issuance_service import create_direct_issuance
+    lines = [{"item_template_id": None, "item_name": "会費", "quantity": 1,
+              "unit": "式", "unit_price": 1000, "tax_rate": 10}]
+    iss = create_direct_issuance(
+        db_session, lines, "", "", "receipt", 2026, 12,
+        issued_on=date(2026, 11, 3))
+    assert iss.issued_at.date() == date(2026, 11, 3)
+    from app.database.models import Payment
+    pay = db_session.query(Payment).filter_by(issuance_id=iss.id).one()
+    assert pay.payment_date == date(2026, 11, 3)
+    default = create_direct_issuance(db_session, lines, "", "", "receipt", 2026, 12)
+    assert default.issued_at.date() == date.today()

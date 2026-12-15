@@ -677,6 +677,10 @@ class IssuanceCounterWidget(QWidget):
                 if _h_idx >= 0:
                     self._honorific_combo.setCurrentIndex(_h_idx)
                 opts_form.addRow("敬称", self._honorific_combo)
+                self._issue_date = QDateEdit(QDate.currentDate())
+                self._issue_date.setCalendarPopup(True)
+                self._issue_date.setDisplayFormat("yyyy/MM/dd")
+                opts_form.addRow("発行日", self._issue_date)
                 self._copy_chk = QCheckBox("控えを出力する")
                 self._copy_chk.setChecked(_last_rcp.get("include_copy", True))
                 opts_form.addRow("", self._copy_chk)
@@ -1308,6 +1312,8 @@ class IssuanceCounterWidget(QWidget):
         include_copy  = self._copy_chk.isChecked()
         honorific     = self._honorific_combo.currentText()
         use_a4        = self._a4_chk.isChecked()
+        _qd           = self._issue_date.date()
+        issued_on     = date(_qd.year(), _qd.month(), _qd.day())
 
         from app.utils.app_config import get_config as _get_cfg, save_config as _save_cfg
         _cfg = _get_cfg()
@@ -1354,6 +1360,7 @@ class IssuanceCounterWidget(QWidget):
                     company_settings_id   = issuer_company_id,
                     seal_image_id         = seal_image_id,
                     recipient_honorific   = honorific,
+                    issued_on             = issued_on,
                 )
                 issuances.append(iss)
                 issued_numbers.append(iss.doc_number)
