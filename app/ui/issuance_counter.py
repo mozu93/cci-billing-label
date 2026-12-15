@@ -671,9 +671,18 @@ class IssuanceCounterWidget(QWidget):
                 self._count_spin.setRange(1, 999)
                 self._count_spin.setValue(1)
                 opts_form.addRow("発行枚数", self._count_spin)
+                self._honorific_combo = QComboBox()
+                self._honorific_combo.addItems(["様", "御中"])
+                _h_idx = self._honorific_combo.findText(_last_rcp.get("honorific", "様"))
+                if _h_idx >= 0:
+                    self._honorific_combo.setCurrentIndex(_h_idx)
+                opts_form.addRow("敬称", self._honorific_combo)
                 self._copy_chk = QCheckBox("控えを出力する")
                 self._copy_chk.setChecked(_last_rcp.get("include_copy", True))
                 opts_form.addRow("", self._copy_chk)
+                self._a4_chk = QCheckBox("A4用紙に4枚並べて印刷する（A4横・2列×2段）")
+                self._a4_chk.setChecked(_last_rcp.get("a4_four_up", False))
+                opts_form.addRow("", self._a4_chk)
         top_row.addWidget(grp_opts, 3)
 
         _cl.addLayout(top_row)
@@ -1297,6 +1306,8 @@ class IssuanceCounterWidget(QWidget):
         seal_image_id     = self._seal_combo.currentData()
         count         = self._count_spin.value()
         include_copy  = self._copy_chk.isChecked()
+        honorific     = self._honorific_combo.currentText()
+        use_a4        = self._a4_chk.isChecked()
 
         from app.utils.app_config import get_config as _get_cfg, save_config as _save_cfg
         _cfg = _get_cfg()
@@ -1304,6 +1315,8 @@ class IssuanceCounterWidget(QWidget):
             "company_id": issuer_company_id,
             "seal_image_id": seal_image_id,
             "include_copy": include_copy,
+            "honorific": honorific,
+            "a4_four_up": use_a4,
         }
         _save_cfg(_cfg)
 
@@ -1340,6 +1353,7 @@ class IssuanceCounterWidget(QWidget):
                     recipient_email        = email,
                     company_settings_id   = issuer_company_id,
                     seal_image_id         = seal_image_id,
+                    recipient_honorific   = honorific,
                 )
                 issuances.append(iss)
                 issued_numbers.append(iss.doc_number)
@@ -1347,7 +1361,27 @@ class IssuanceCounterWidget(QWidget):
                          f"領収書 {iss.doc_number} 宛先："
                          f"{iss.recipient_organization or '（簡易インボイス）'}")
 
-            if include_copy or len(issuances) == 1:
+            if use_a4:
+                # A4横に4面（控えありは原本＋控えを2組）で、全枚を1つのPDFにまとめる
+                from app.services.pdf.receipt_pdf import generate_receipts_a4_pdf
+                project = get_project_by_id(session, issuances[0].project_id)
+                company, _bank, seal = pdf_helpers.get_issuer_for_project(
+                    session, project, issuance=issuances[0])
+                if not company:
+                    QMessageBox.warning(
+                        self, "発行不可",
+                        "自社情報（会社設定）が未登録のため発行できません。\n"
+                        "設定 → 会社情報 から登録してください。")
+                    return
+                filename = f"{issuances[0].doc_number}-{issuances[-1].doc_number}_A4.pdf"
+                merged_path = pdf_helpers.available_pdf_path(
+                    pdf_helpers.get_pdf_output_dir(), filename)
+                generate_receipts_a4_pdf(issuances, company, merged_path,
+                                         seal_image=seal, include_copy=include_copy)
+                for iss in issuances:
+                    iss.pdf_path = merged_path
+                session.commit()
+            elif include_copy or len(issuances) == 1:
                 for iss in issuances:
                     path = pdf_helpers.generate_and_open(
                         iss, session, open_file=False,

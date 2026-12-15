@@ -319,7 +319,8 @@ def create_direct_issuance(session: Session, lines_data: list[dict],
                             bank_account_id: int | None = None,
                             seal_image_id: int | None = None,
                             show_recipient_person: bool = True,
-                            due_date=None) -> Issuance:
+                            due_date=None,
+                            recipient_honorific: str = "") -> Issuance:
     from app.database.models import Project
     sys_proj = (session.query(Project)
                 .filter_by(name=project_name, project_type="counter")
@@ -362,6 +363,7 @@ def create_direct_issuance(session: Session, lines_data: list[dict],
         bank_account_id=bank_account_id,
         seal_image_id=seal_image_id,
         show_recipient_person=show_recipient_person,
+        recipient_honorific=recipient_honorific,
     )
     session.add(issuance)
     session.flush()

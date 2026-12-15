@@ -242,6 +242,8 @@ class Issuance(Base):
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True)
     seal_image_id = Column(Integer, ForeignKey("seal_images.id"), nullable=True)
     show_recipient_person = Column(Boolean, default=True)
+    # 領収書の宛名の敬称（様／御中）。空なら宛名ありは「様」、宛名なしは印字しない。
+    recipient_honorific = Column(String(10), default="")
     issued_at = Column(DateTime, nullable=True)
     # 単発発行の支払期限。名簿発行は Project.due_date を使うため通常は空。
     due_date = Column(Date, nullable=True)

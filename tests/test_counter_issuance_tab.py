@@ -546,3 +546,18 @@ def test_simplified_invoice_without_copy_packs_two_originals_per_sheet(
     assert calls[0][0] == [i.id for i in issuances]
     assert len(opened) == 1
 
+
+
+def test_simplified_tab_has_honorific_choice(qtbot, memory_db):
+    """簡易インボイスには敬称（様／御中）の選択がある。通常の領収書にはない。"""
+    from app.ui.issuance_counter import IssuanceCounterWidget
+    w = IssuanceCounterWidget("receipt", simplified=True)
+    qtbot.addWidget(w)
+    assert [w._honorific_combo.itemText(i)
+            for i in range(w._honorific_combo.count())] == ["様", "御中"]
+    normal = IssuanceCounterWidget("receipt")
+    qtbot.addWidget(normal)
+    assert not hasattr(normal, "_honorific_combo")
+    # 印刷オプション：控え・A4に4枚
+    assert hasattr(w, "_copy_chk") and hasattr(w, "_a4_chk")
+    assert not hasattr(normal, "_a4_chk")

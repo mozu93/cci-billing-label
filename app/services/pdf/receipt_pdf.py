@@ -108,6 +108,56 @@ def generate_receipt_originals_pdf(issuances: list, company, output_path: str,
     return output_path
 
 
+def generate_receipts_a4_pdf(issuances: list, company, output_path: str,
+                             seal_image=None, include_copy: bool = False) -> str:
+    """領収書をA4横に4面（2列×2段）ずつ並べた1つのPDFにする（簡易インボイス用）。
+
+    1面は約148×105mm（A6横）。include_copy=False は4面とも別番号の原本
+    （左→右、上→下の番号順）。True は列ごとに「原本（上）＋控え（下）」を並べ、
+    1ページに別番号2枚を載せる。
+    """
+    from reportlab.lib.pagesizes import A4, landscape
+    register_fonts()
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    page_w, page_h = landscape(A4)
+    slot_w, slot_h = page_w / 2, page_h / 2
+    margin = 5 * mm          # 枠外の注記（簡易インボイス対象）が用紙端に掛からない余白
+    draw_w = slot_w - 2 * margin
+    draw_h = slot_h - 2 * margin
+
+    items = []
+    for iss in issuances:
+        items.append((iss, False))
+        if include_copy:
+            items.append((iss, True))
+
+    c = Canvas(output_path, pagesize=(page_w, page_h))
+    first, last = issuances[0].doc_number, issuances[-1].doc_number
+    c.setTitle(f"領収書_{first}" if first == last else f"領収書_{first}〜{last}")
+    c.setAuthor(getattr(company, "name", "") or "")
+    for start in range(0, len(items), 4):
+        for i, (iss, is_copy) in enumerate(items[start:start + 4]):
+            if include_copy:
+                col, row = i // 2, i % 2
+            else:
+                col, row = i % 2, i // 2
+            _draw_one(c, iss, company, seal_image,
+                      col * slot_w + margin,
+                      page_h - (row + 1) * slot_h + margin,
+                      draw_w, draw_h, is_copy=is_copy)
+        # 切り取り線（中央の縦横）
+        c.saveState()
+        c.setStrokeColor(C_CUT_LINE)
+        c.setLineWidth(0.4)
+        c.setDash([3, 3], 0)
+        c.line(slot_w, 0, slot_w, page_h)
+        c.line(0, slot_h, page_w, slot_h)
+        c.restoreState()
+        c.showPage()
+    c.save()
+    return output_path
+
+
 # ── 1面を描画 ─────────────────────────────────────────────
 
 def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
@@ -242,9 +292,13 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
     c.setFillColor(black)
     c.setFont(FONT_NORMAL, name_fs)
     c.drawString(x0 + P + 2 * mm, cur + NAME_H * 0.38, recipient)
-    if recipient:
+    # 敬称：宛名ありは既定「様」。宛名なし（簡易インボイス）は選択された場合のみ、宛名欄の末尾に印字する。
+    honorific = (getattr(issuance, "recipient_honorific", "") or "").strip()
+    if recipient or honorific:
         c.setFont(FONT_NORMAL, 14)
-        c.drawString(name_rx - 4.5 * mm, cur + NAME_H * 0.33, "様")
+        # 宛名なしは下線の右端に続けて印字（宛名を手書きする欄の末尾）
+        hx = name_line_rx + 1.5 * mm if not recipient else name_rx - 4.5 * mm
+        c.drawString(hx, cur + NAME_H * 0.33, honorific or "様")
 
     # ── 金額 + 収入印紙枠 ─────────────────────────────────
     cur  -= AMT_H
@@ -346,7 +400,7 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
         # ベースラインを字の高さ分下げる
         c.setFont(FONT_NORMAL, 6)
         c.setFillColor(C_TEXT_SUB)
-        c.drawString(x0 + P, y0 - 2.2 * mm, "※簡易インボイス")
+        c.drawString(x0 + P, y0 - 2.2 * mm, "※簡易インボイス対象")
         c.setFillColor(black)
 
     c.restoreState()

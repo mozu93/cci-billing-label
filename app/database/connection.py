@@ -161,6 +161,7 @@ def _migrate(engine):
             ("bank_account_id",       "INTEGER REFERENCES bank_accounts(id)"),
             ("seal_image_id",          "INTEGER REFERENCES seal_images(id)"),
             ("show_recipient_person", "BOOLEAN DEFAULT TRUE"),
+            ("recipient_honorific", "VARCHAR(10) DEFAULT ''"),
             ("mail_subject", "VARCHAR(500) DEFAULT ''"),
             ("mail_sent_at", "TIMESTAMP"),
             ("mail_delivery_status", "VARCHAR(30) DEFAULT ''"),

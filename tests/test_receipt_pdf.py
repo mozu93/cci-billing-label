@@ -102,9 +102,47 @@ def test_receipt_without_recipient_hides_sama_and_shows_note(db_session):
         generate_receipt_pdf(issuance, _company(), path)
         text = PdfReader(path).pages[0].extract_text()
         assert "様" not in text
-        assert "※簡易インボイス" in text
+        assert "※簡易インボイス対象" in text
     finally:
         os.unlink(path)
+
+
+def test_receipt_without_recipient_prints_selected_honorific(db_session):
+    """簡易インボイスで敬称を選んだときは、宛名なしでも宛名欄の末尾に印字する。"""
+    issuance = _make_issuance(db_session, "")
+    issuance.recipient_honorific = "御中"
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
+        path = f.name
+    try:
+        generate_receipt_pdf(issuance, _company(), path)
+        text = PdfReader(path).pages[0].extract_text()
+        assert "御中" in text
+        assert "※簡易インボイス対象" in text
+    finally:
+        os.unlink(path)
+
+
+def test_receipts_a4_four_up_originals_and_with_copy(db_session):
+    """A4横に4面。控えなしは別番号4枚/ページ、控えありは別番号2枚（原本＋控え）/ページ。"""
+    from app.services.pdf.receipt_pdf import generate_receipts_a4_pdf
+    isss = []
+    for i in range(5):
+        iss = _make_issuance(db_session, "")
+        iss.doc_number = f"RCP-202612-{i + 1:04d}"
+        iss.recipient_honorific = "様"
+        isss.append(iss)
+    with tempfile.TemporaryDirectory() as d:
+        p1 = os.path.join(d, "a.pdf")
+        generate_receipts_a4_pdf(isss, _company(), p1)
+        r1 = PdfReader(p1)
+        assert len(r1.pages) == 2                       # 4 + 1
+        assert round(float(r1.pages[0].mediabox.width)) == 842   # A4横
+        assert "RCP-202612-0004" in r1.pages[0].extract_text()
+        p2 = os.path.join(d, "b.pdf")
+        generate_receipts_a4_pdf(isss, _company(), p2, include_copy=True)
+        r2 = PdfReader(p2)
+        assert len(r2.pages) == 3                       # 2 + 2 + 1
+        assert "（控え）" in r2.pages[0].extract_text()
 
 
 def test_generate_receipt_originals_pdf_packs_two_per_page(db_session):
