@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 
 import pytest
-from PyQt6.QtWidgets import QInputDialog, QMessageBox
+from PyQt6.QtWidgets import QMessageBox
 
 from app.database.models import Issuance
 from app.services import permission_service

@@ -1,7 +1,7 @@
 # tests/test_approval_ui.py
 """発行ボタンは承認を取ってから発行する。"""
 import pytest
-from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox
+from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
 from app.database.models import CompanySettings, Issuance, IssuanceApproval
 from app.services import approval_service

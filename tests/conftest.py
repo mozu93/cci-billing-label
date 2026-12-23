@@ -20,6 +20,8 @@ def _no_update_check_network(monkeypatch):
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "real_mail_test_mode: テスト送信モードの設定を本来どおり読む")
+    config.addinivalue_line(
+        "markers", "real_permissions: 権限の判定を差し替えずに実行する")
 
 
 @pytest.fixture(autouse=True)
@@ -51,11 +53,6 @@ def memory_db():
     from app.database.connection import init_db
     init_db("sqlite:///:memory:")
     yield
-
-
-def pytest_configure(config):
-    config.addinivalue_line(
-        "markers", "real_permissions: 権限の判定を差し替えずに実行する")
 
 
 @pytest.fixture(autouse=True)
