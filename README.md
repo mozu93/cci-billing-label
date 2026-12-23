@@ -26,15 +26,17 @@
 
 ## 最新バージョン
 
-v2.6.0
+v2.6.1
 
 変更内容は [RELEASE_NOTES.md](RELEASE_NOTES.md) を参照してください。
 
 ## インストール
 
 [GitHub Releases](https://github.com/mozu93/cci-billing-label-releases/releases) から
-`CCIBillingLabel_Setup_2.6.0.exe` をダウンロードして実行してください。
+`CCIBillingLabel_Setup_2.6.1.exe` をダウンロードして実行してください。
 管理者権限は不要です。
+
+導入・更新した後は、マニュアルの「導入・更新後の初期設定」に沿って、管理者・所属長・担当所属長を設定してください。
 
 ## データの保存先
 
