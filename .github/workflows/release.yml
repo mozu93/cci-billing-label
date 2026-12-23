@@ -13,6 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -26,6 +27,17 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt pyinstaller
 
+      # ビルド環境にメイリオが無いとPDFの作成が失敗するため、日本語フォントを追加する
+      - name: Install Japanese fonts
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Windows\Fonts\meiryo.ttc")) {
+            Add-WindowsCapability -Online -Name "Language.Fonts.Jpan~~~und-JPAN~0.0.1.0"
+          }
+          foreach ($f in "meiryo.ttc", "meiryob.ttc") {
+            if (-not (Test-Path "C:\Windows\Fonts\$f")) { throw "Font not found: $f" }
+          }
+
       - name: Lint
         run: python -m ruff check .
 
@@ -33,8 +45,11 @@ jobs:
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
-          python -m pytest -q
+          # pwsh は途中のコマンドが失敗しても続くので、毎回終了コードを確かめる
+          python -m pytest -q -o faulthandler_timeout=120 -o faulthandler_exit_on_timeout=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m compileall -q app main.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip check
 
       - name: Get version from tag

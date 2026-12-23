@@ -38,7 +38,7 @@ def generate_reminder_pdf(issuance, company, output_path: str,
         )
 
     story = []
-    story.append(Paragraph(date.today().strftime("%Y年%m月%d日"),
+    story.append(Paragraph(f"{date.today():%Y}年{date.today():%m}月{date.today():%d}日",
                             s("date", size=10, color=C_SUB)))
     story.append(Spacer(1, 6*mm))
 

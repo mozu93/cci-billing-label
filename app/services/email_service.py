@@ -246,7 +246,7 @@ def build_issuance_context(issuance, company_name: str,
     org = issuance.recipient_organization or ""
     rep = issuance.recipient_name or ""
     addressee = "　".join(x for x in (org, rep) if x)
-    issued = (issuance.issued_at.strftime("%Y年%m月%d日")
+    issued = (f"{issuance.issued_at:%Y}年{issuance.issued_at:%m}月{issuance.issued_at:%d}日"
               if issuance.issued_at else "")
     return {
         "宛名": addressee,
@@ -388,7 +388,7 @@ def prepare_reminder_email(session, issuance, due_date=None,
         session, proj, issuance=issuance)
     company_name = company.name if company else ""
     project_name = proj.name if proj else ""
-    extra = {"支払期限": due_date.strftime("%Y年%m月%d日") if due_date else ""}
+    extra = {"支払期限": f"{due_date:%Y}年{due_date:%m}月{due_date:%d}日" if due_date else ""}
     if custom_subject is not None and custom_body is not None:
         ctx = build_issuance_context(issuance, company_name, project_name)
         ctx.update(extra)
