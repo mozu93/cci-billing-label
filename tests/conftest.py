@@ -51,3 +51,25 @@ def memory_db():
     from app.database.connection import init_db
     init_db("sqlite:///:memory:")
     yield
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_permissions: 権限の判定を差し替えずに実行する")
+
+
+@pytest.fixture(autouse=True)
+def _allow_all_operations(request, monkeypatch):
+    """権限と無関係なテストは、発行・取消が許可された状態で動かす。"""
+    if request.node.get_closest_marker("real_permissions"):
+        return
+    from app.services import permission_service
+    monkeypatch.setattr(permission_service, "can_issue", lambda *a: True)
+    monkeypatch.setattr(permission_service, "can_void", lambda *a: True)
+
+    class _Ticket:
+        def finish(self, doc_numbers):
+            pass
+
+    from app.ui import approval_flow
+    monkeypatch.setattr(approval_flow, "obtain_approval", lambda *a: _Ticket())

@@ -78,6 +78,10 @@ def _migrate(engine):
             conn.execute(text(
                 "ALTER TABLE staff ADD COLUMN supervisor_id INTEGER REFERENCES staff(id)"))
             conn.commit()
+        if "supervisor2_id" not in staff_cols:
+            conn.execute(text(
+                "ALTER TABLE staff ADD COLUMN supervisor2_id INTEGER REFERENCES staff(id)"))
+            conn.commit()
         if "is_department_head" not in staff_cols:
             conn.execute(text("ALTER TABLE staff ADD COLUMN is_department_head BOOLEAN DEFAULT FALSE"))
             conn.commit()

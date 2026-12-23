@@ -1,4 +1,5 @@
 # app/ui/operation_log_tab.py
+from datetime import date
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
     QLabel, QComboBox, QPushButton, QHeaderView, QDateEdit, QFileDialog,
@@ -7,9 +8,12 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import QDate
 from app.database.connection import get_session
 from app.services.operation_log_service import search_logs
+from app.services.report_service import (
+    get_issuance_ledger, export_to_excel, LEDGER_HEADERS,
+)
 
 
-_ACTIONS = ["すべて", "発行", "内容修正", "再発行", "入金記録", "メール送信", "メール送信失敗", "督促メール送信"]
+_ACTIONS = ["すべて", "承認依頼", "承認", "差し戻し", "発行", "内容修正", "再発行", "発行取消", "入金記録", "メール送信", "メール送信失敗", "督促メール送信"]
 
 _COLS = [
     ("日時",     180),
@@ -57,6 +61,12 @@ class OperationLogWidget(QWidget):
         btn_csv = QPushButton("CSV出力")
         btn_csv.clicked.connect(self._export_csv)
         top.addWidget(btn_csv)
+
+        btn_ledger = QPushButton("発行一覧（Excel）")
+        btn_ledger.setToolTip(
+            "上の期間に番号を使った請求書・領収書を、担当者・取消・欠番も含めて出力します")
+        btn_ledger.clicked.connect(self._export_ledger)
+        top.addWidget(btn_ledger)
         top.addStretch()
         layout.addLayout(top)
 
@@ -135,6 +145,31 @@ class OperationLogWidget(QWidget):
                 self._table.setItem(r, col, QTableWidgetItem(row[key]))
         self._table.setSortingEnabled(True)
         self._count_lbl.setText(f"{len(rows)} 件")
+
+    def _export_ledger(self):
+        fd = self._from_date.date()
+        td = self._to_date.date()
+        session = get_session()
+        try:
+            rows = get_issuance_ledger(
+                session, date(fd.year(), fd.month(), fd.day()),
+                date(td.year(), td.month(), td.day()))
+        finally:
+            session.close()
+        if not rows:
+            QMessageBox.information(self, "情報", "この期間の発行はありません。")
+            return
+        default = f"発行一覧_{fd.toString('yyyyMMdd')}-{td.toString('yyyyMMdd')}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "発行一覧の保存", default, "Excel (*.xlsx)")
+        if not path:
+            return
+        try:
+            export_to_excel(rows, LEDGER_HEADERS, path)
+        except Exception as e:
+            QMessageBox.critical(self, "出力エラー", str(e))
+            return
+        QMessageBox.information(self, "完了", f"{len(rows)}件を出力しました。\n{path}")
 
     def _export_csv(self):
         keyword = self._search_edit.text().strip().lower()

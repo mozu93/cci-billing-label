@@ -1,7 +1,7 @@
 # app/ui/main_window.py
 from PyQt6.QtWidgets import (
     QDialog, QMainWindow, QStackedWidget, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QMessageBox, QApplication,
+    QLabel, QPushButton, QMessageBox, QApplication,
 )
 from PyQt6.QtGui import QAction, QGuiApplication
 from PyQt6.QtCore import QTimer
@@ -218,10 +218,40 @@ class MainWindow(QMainWindow):
         self._test_mode_timer = QTimer(self)
         self._test_mode_timer.timeout.connect(self._refresh_test_mode_label)
         self._test_mode_timer.start(3000)
+        self._approval_button = QPushButton()
+        self._approval_button.clicked.connect(self._open_approvals)
+        sb.addPermanentWidget(self._approval_button)
+        self._refresh_approval_count()
+        self._approval_timer = QTimer(self)
+        self._approval_timer.timeout.connect(self._refresh_approval_count)
+        self._approval_timer.start(30000)
         ver_lbl = QLabel(f"v{__version__}")
         ver_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; padding: 0 8px;")
         sb.addPermanentWidget(ver_lbl)
         sb.showMessage("準備完了")
+
+    def _refresh_approval_count(self):
+        """自分が承認する依頼の件数を出す。"""
+        from app.database.connection import get_session
+        from app.services import approval_service
+        from app.utils import current_user
+        try:
+            session = get_session()
+            try:
+                count = len(approval_service.pending_for(session, current_user.get_id()))
+            finally:
+                session.close()
+        except Exception:
+            _log.warning("承認待ちの件数を取得できません", exc_info=True)
+            return
+        self._approval_button.setText(f"承認待ち {count}件" if count else "承認の状況")
+        self._approval_button.setStyleSheet(
+            "background: #D97706; color: white; font-weight: bold;" if count else "")
+
+    def _open_approvals(self):
+        from app.ui.approvals_dialog import ApprovalsDialog
+        ApprovalsDialog(self).exec()
+        self._refresh_approval_count()
 
     def _refresh_test_mode_label(self):
         from app.utils.app_config import get_m365_test_mode, get_m365_test_recipient
@@ -245,29 +275,17 @@ class MainWindow(QMainWindow):
             _log.warning("自動バックアップに失敗", exc_info=True)
 
     def _change_staff(self):
-        from app.database.connection import get_session
-        from app.services.staff_service import get_staff
-        from app.ui.staff_selection_dialog import StaffSelectionDialog
+        from app.ui.login_dialog import LoginDialog
         from app.utils import current_user
-        from app.utils.app_config import get_config, save_config
 
-        dlg = StaffSelectionDialog(self, current_user.get_id())
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        if LoginDialog(self).exec() != QDialog.DialogCode.Accepted:
             return
-        staff_id = dlg.selected_staff_id()
-        session = get_session()
-        try:
-            staff = get_staff(session, staff_id)
-            if staff is None or not staff.is_active:
-                QMessageBox.warning(self, "担当者の変更", "選択した担当者は使用できません。")
-                return
-            current_user.set_current(staff.id, staff.name, bool(staff.is_admin))
-        finally:
-            session.close()
-        cfg = get_config()
-        cfg["auto_login_staff_id"] = staff_id
-        save_config(cfg)
         self._user_lbl.setText(f"👤 {current_user.get_name()}")
+        self._refresh_approval_count()
+        # 表示中の画面の発行・取消ボタンを、新しい担当者の権限に合わせる
+        page = self._stack.currentWidget()
+        page.hide()
+        page.show()
         QMessageBox.information(
             self,
             "担当者の変更",

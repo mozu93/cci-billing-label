@@ -57,7 +57,7 @@ def widget(qtbot, memory_db, monkeypatch):
     calls = []
     monkeypatch.setattr(w, "_do_issue_rows", lambda targets: calls.append(
         (w._delivery_combo.currentText(), w._due_date.date().toPyDate())) or ([], []))
-    monkeypatch.setattr(w, "_checked_rows", lambda: [(0, 1)])
+    monkeypatch.setattr(w, "_checked_rows", lambda: [(0, (1, None, None))])
     return w, calls
 
 

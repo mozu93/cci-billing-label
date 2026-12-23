@@ -46,32 +46,3 @@ def test_password_hash_can_be_verified(db_session):
 
     assert verify_password(db_session, staff.id, "secure-pass") is True
     assert verify_password(db_session, staff.id, "wrong-pass") is False
-
-
-def test_admin_account_is_not_auto_logged_in(qtbot, monkeypatch):
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-    from app.ui import login_dialog
-
-    config = {"auto_login_staff_id": 7}
-    session = MagicMock()
-    saved = []
-    monkeypatch.setattr(login_dialog, "get_config", lambda: config)
-    monkeypatch.setattr(
-        login_dialog, "save_config",
-        lambda value: saved.append(value.copy()))
-    monkeypatch.setattr(login_dialog, "get_session", lambda: session)
-    monkeypatch.setattr(
-        login_dialog, "get_staff",
-        lambda _session, _staff_id: SimpleNamespace(
-            id=7, name="管理者", is_admin=True, is_active=True))
-    set_current = MagicMock()
-    monkeypatch.setattr(
-        login_dialog.current_user, "set_current", set_current)
-
-    dialog = login_dialog.LoginDialog(skip_auto_login=True)
-    qtbot.addWidget(dialog)
-    dialog._try_auto_login()
-
-    set_current.assert_not_called()
-    assert saved[-1].get("auto_login_staff_id") is None

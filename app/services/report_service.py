@@ -1,7 +1,11 @@
 # app/services/report_service.py
 import os
+from datetime import date, datetime, time
 from sqlalchemy.orm import Session
-from app.database.models import Issuance, ProjectMember, Project, Payment
+from app.services.approval_service import approvals_by_number
+from app.database.models import (
+    Issuance, ProjectMember, Project, Payment, OperationLog
+)
 
 
 def get_project_amount_summary(session: Session, project_id: int) -> dict:
@@ -143,6 +147,75 @@ def get_project_summary(session: Session,
             "paid_amount":    paid_amount,
         })
     return rows
+
+
+def get_issuance_ledger(session: Session, date_from: date,
+                        date_to: date) -> list[dict]:
+    """期間内に番号を使った全書類を番号順に返す（取消・欠番を含む）。
+
+    現金との突合せと番号の確認用。期間は発行日（未発行は作成日）で絞る。
+    出力されずに削除された書類は、操作ログから「欠番」として補う。
+    """
+    start = datetime.combine(date_from, time.min)
+    end = datetime.combine(date_to, time.max)
+    logs = (session.query(OperationLog)
+            .filter(OperationLog.action == "発行取消")
+            .order_by(OperationLog.created_at).all())
+
+    approvals = approvals_by_number(session)
+    rows = []
+    for iss in session.query(Issuance).all():
+        when = iss.issued_at or iss.created_at
+        if not iss.doc_number or when is None or not start <= when <= end:
+            continue
+        void = None
+        if iss.status == "取消":
+            void = next((l for l in reversed(logs)
+                         if l.target_id == iss.id and iss.doc_number in l.detail), None)
+        rows.append(_ledger_row(
+            番号=iss.doc_number,
+            種別="請求書" if iss.doc_type == "invoice" else "領収書",
+            発行日=when.strftime("%Y/%m/%d"),
+            作成日時=(iss.created_at.strftime("%Y/%m/%d %H:%M")
+                  if iss.created_at else ""),
+            状態=iss.status,
+            宛先=iss.recipient_organization or iss.recipient_name or "",
+            但し書き="、".join(l.item_name for l in iss.lines if l.item_name),
+            金額=int(iss.amount),
+            発行方法=iss.delivery_method or "",
+            担当者=iss.staff_name or "",
+            **_approval_columns(approvals.get(iss.doc_number)),
+            取消日時=void.created_at.strftime("%Y/%m/%d %H:%M") if void else "",
+            取消者=void.staff_name if void else "",
+            取消理由=void.detail.partition("理由：")[2] if void else "",
+        ))
+
+    for log in logs:
+        if "欠番" not in (log.detail or "") or not start <= log.created_at <= end:
+            continue
+        label, number = log.detail.split()[:2]
+        rows.append(_ledger_row(
+            番号=number, 種別=label, 状態="欠番",
+            取消日時=log.created_at.strftime("%Y/%m/%d %H:%M"),
+            取消者=log.staff_name or "", 取消理由="出力なしのため取消"))
+
+    return sorted(rows, key=lambda r: r["番号"])
+
+
+def _approval_columns(approval) -> dict:
+    if approval is None:
+        return {}
+    return {"承認者": approval.approver_name,
+            "承認日時": approval.decided_at.strftime("%Y/%m/%d %H:%M")}
+
+
+LEDGER_HEADERS = ["番号", "種別", "発行日", "作成日時", "状態", "宛先", "但し書き",
+                  "金額", "発行方法", "担当者",
+                  "承認者", "承認日時", "取消日時", "取消者", "取消理由"]
+
+
+def _ledger_row(**values) -> dict:
+    return {key: values.get(key, "") for key in LEDGER_HEADERS}
 
 
 def export_to_excel(rows: list[dict], headers: list[str],

@@ -182,3 +182,77 @@ def test_tada_gaki_wraps_every_25_chars(tmp_path):
     runs = [ln.count("あ") for ln in text.splitlines() if "あ" in ln]
     assert max(runs) == 25          # 1行目は25文字
     assert runs[:2] == [25, 5]      # 原本：25文字＋残り5文字（控えにも同じ内容が出る）
+
+
+@pytest.mark.parametrize("name_len", range(1, 60))
+@pytest.mark.parametrize("unit", ["名", "名（会員）"])
+def test_tada_gaki_never_splits_breakdown(name_len, unit):
+    """内訳（@単価×数量）は行の途中で切らず、まとめて次の行へ送る。"""
+    from app.services.pdf.receipt_pdf import _wrap_tada, TADA_WRAP_CHARS
+    breakdown = f"（@3,000×1{unit}）"
+    desc = "あ" * name_len + breakdown + "として"
+    lines = _wrap_tada(desc)
+    assert "".join(lines) == desc
+    assert all(len(l) <= TADA_WRAP_CHARS for l in lines)
+    assert any(breakdown in l for l in lines)
+    assert any("として" in l for l in lines)
+
+
+@pytest.mark.parametrize("name_len", range(1, 60))
+def test_tada_gaki_keeps_brackets_with_their_text(name_len):
+    """行末に「（」を残さず、行頭を「）」「、」や「として」だけにしない。"""
+    from app.services.pdf.receipt_pdf import _wrap_tada
+    desc = "あ" * name_len + "（全3回）、懇親会費（@3,000×1名）として"
+    lines = _wrap_tada(desc)
+    assert "".join(lines) == desc
+    assert not any(l.endswith("（") for l in lines)
+    assert not any(l[0] in "）、" for l in lines)
+    assert "として" not in lines
+
+
+@pytest.mark.parametrize("layout", ["a5_copy", "a6", "originals", "a4", "a4_copy"])
+def test_frames_stay_inside_printable_area(tmp_path, monkeypatch, layout):
+    """「実際のサイズ」で印刷しても欠けないよう、外枠は用紙端から7mm以上内側。"""
+    from types import SimpleNamespace as NS
+    from datetime import datetime
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen.canvas import Canvas
+    from app.services.pdf import receipt_pdf as rp
+
+    edges = []
+    original = Canvas.rect
+
+    def rect(self, x, y, w, h, *args, **kwargs):
+        if w > 100 * mm:                     # 領収書の外枠だけ
+            left, bottom = self.absolutePosition(x, y)
+            right, top = self.absolutePosition(x + w, y + h)
+            page_w, page_h = self._pagesize
+            edges.append(min(left % (page_w), bottom, page_w - right, page_h - top))
+        return original(self, x, y, w, h, *args, **kwargs)
+
+    monkeypatch.setattr(Canvas, "rect", rect)
+    notes = []
+    draw_string = Canvas.drawString
+
+    def record(self, x, y, text, *args, **kwargs):
+        if "簡易インボイス対象" in text:      # 枠の下に出る注記も欠けないこと
+            notes.append(self.absolutePosition(x, y)[1])
+        return draw_string(self, x, y, text, *args, **kwargs)
+
+    monkeypatch.setattr(Canvas, "drawString", record)
+    line = NS(item_name="参加費", unit_price=1000, quantity=1, unit="名",
+              tax_rate=10, line_total=1000)
+    iss = NS(doc_number="RCP-202612-0001", issued_at=datetime.now(),
+             recipient_organization="", recipient_name="", amount=1000,
+             recipient_honorific="", lines=[line])
+    out = str(tmp_path / "m.pdf")
+    if layout.startswith("a4"):
+        rp.generate_receipts_a4_pdf([iss] * 4, _company(), out,
+                                    include_copy=layout == "a4_copy")
+    elif layout == "originals":
+        rp.generate_receipt_originals_pdf([iss] * 2, _company(), out)
+    else:
+        rp.generate_receipt_pdf(iss, _company(), out,
+                                include_copy=layout == "a5_copy")
+    assert edges and min(edges) >= 7 * mm - 0.01
+    assert notes and min(notes) >= 7 * mm

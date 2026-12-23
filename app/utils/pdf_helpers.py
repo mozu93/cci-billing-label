@@ -263,11 +263,15 @@ def generate_preview_pdf(session, issuance, subject: str = "", due_date=None,
                          recipient_postal_code: str = "",
                          recipient_address: str = "",
                          recipient_address2: str = "",
-                         receipt_include_copy: bool = True) -> str | None:
+                         receipt_include_copy: bool = True,
+                         receipt_count: int = 1,
+                         receipt_a4: bool = False) -> str | None:
     """build_preview_issuance() の発行データから、「見本」入りのプレビュー PDF を作る。
 
     DB には何も書かない。ビューアで開いたままの古いプレビューは上書きできないため
     毎回別名で作り、削除できる古いプレビューはここで消す。
+    receipt_count・receipt_a4 は簡易インボイスの発行枚数とA4の4面印刷で、
+    発行時と同じ組み方にする。
     """
     from datetime import datetime
     company, bank, seal = get_issuer_for_project(session, None, issuance=issuance)
@@ -296,9 +300,21 @@ def generate_preview_pdf(session, issuance, subject: str = "", due_date=None,
                 recipient_address2=recipient_address2 if window_envelope else "",
                 subject=subject, due_date=due_date)
         else:
-            from app.services.pdf.receipt_pdf import generate_receipt_pdf
-            generate_receipt_pdf(issuance, company, raw_path, seal_image=seal,
-                                 include_copy=receipt_include_copy)
+            from app.services.pdf.receipt_pdf import (
+                generate_receipt_pdf, generate_receipt_originals_pdf,
+                generate_receipts_a4_pdf,
+            )
+            sheets = [issuance] * receipt_count
+            if receipt_a4:
+                generate_receipts_a4_pdf(sheets, company, raw_path, seal_image=seal,
+                                         include_copy=receipt_include_copy)
+            elif receipt_count > 1 and not receipt_include_copy:
+                generate_receipt_originals_pdf(sheets, company, raw_path,
+                                               seal_image=seal)
+            else:
+                # 控えありの複数枚は同じ紙面の繰り返しなので、1枚分だけ見せる
+                generate_receipt_pdf(issuance, company, raw_path, seal_image=seal,
+                                     include_copy=receipt_include_copy)
         _stamp_watermark(raw_path, path)
     finally:
         if os.path.exists(raw_path):

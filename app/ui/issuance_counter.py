@@ -2,12 +2,13 @@
 import calendar
 import os
 import unicodedata
-from datetime import date
+from types import SimpleNamespace
+from datetime import date, datetime
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QGroupBox,
     QLineEdit, QSpinBox, QComboBox, QLabel, QPushButton,
     QMessageBox, QFrame, QScrollArea, QStyleFactory, QDialog,
-    QCheckBox, QDateEdit, QCompleter,
+    QCheckBox, QDateEdit, QCompleter, QInputDialog,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QDate, QTimer, QThread, QStringListModel
 from PyQt6.QtGui import QIntValidator
@@ -22,6 +23,9 @@ from app.services.issuance_service import (
 )
 from app.services.project_service import get_project_by_id
 from app.ui.item_template_management import TAX_RATE_OPTIONS
+from app.ui.staff_auth import may_issue, ISSUE_DENIED
+from app.ui import approval_flow
+from app.services import approval_service
 from app.utils import current_user
 from app.utils.applog import get_logger
 
@@ -161,9 +165,20 @@ class _LineRow(QFrame):
 
     def _update_save_btn(self):
         _PH = "（項目を選択または入力）"
-        is_direct = self.tmpl_combo.currentData() is None
+        is_direct = (self.tmpl_combo.currentData() is None
+                     or self.edited_item_name() is not None)
         text = self.tmpl_combo.currentText().strip()
         self.btn_save_tmpl.setEnabled(is_direct and bool(text) and text != _PH)
+
+    def edited_item_name(self) -> str | None:
+        """テンプレートを選んだ後に直した項目名。直していなければ None。"""
+        combo = self.tmpl_combo
+        if combo.currentData() is None:
+            return None
+        text = combo.currentText()
+        if text == combo.itemText(combo.currentIndex()):
+            return None
+        return text.strip()
 
     def price(self) -> int:
         try:
@@ -225,9 +240,23 @@ class IssuanceCounterWidget(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._reload_master()
+        self._refresh_issue_permission()
         if self._edit_issuance_id is not None and not self._edit_loaded:
             self._load_edit_data()
             self._edit_loaded = True
+
+    def _refresh_issue_permission(self):
+        allowed = may_issue()
+        self._btn_issue.setEnabled(allowed)
+        self._btn_issue.setToolTip("" if allowed else ISSUE_DENIED)
+        if not allowed:
+            self._btn_issue.setStyleSheet(
+                "font-size: 14px; font-weight: bold;"
+                "background: #94A3B8; color: white; border-radius: 6px;")
+        else:
+            self._btn_issue.setStyleSheet(
+                "font-size: 14px; font-weight: bold;"
+                "background: #1D4ED8; color: white; border-radius: 6px;")
 
     # ── マスタ読み込み ───────────────────────────────────
 
@@ -423,6 +452,8 @@ class IssuanceCounterWidget(QWidget):
             if row.tmpl_combo.itemData(i) == line.item_template_id:
                 row.tmpl_combo.setCurrentIndex(i)
                 break
+        if tmpl is not None and line.item_name and line.item_name != tmpl.name:
+            row.tmpl_combo.setEditText(line.item_name)
         row.tmpl_combo.blockSignals(False)
 
         row.price_edit.blockSignals(True)
@@ -806,6 +837,11 @@ class IssuanceCounterWidget(QWidget):
         action_row.setSpacing(8)
         if not self._edit_issuance_id:   # 修正・再発行の画面では使わない
             action_row.addWidget(self._btn_clear)
+            self._btn_recall = QPushButton("依頼を呼び出す")
+            self._btn_recall.setFixedSize(120, 44)
+            self._btn_recall.setToolTip("承認を依頼した内容を、入力欄に戻します")
+            self._btn_recall.clicked.connect(self._recall_request)
+            action_row.addWidget(self._btn_recall)
         action_row.addWidget(self._btn_preview)
         action_row.addWidget(self._btn_test_send)
         action_row.addWidget(self._btn_issue, 1)
@@ -910,6 +946,7 @@ class IssuanceCounterWidget(QWidget):
         cat_id    = row.cat_combo.currentData()
         cur_id    = row.tmpl_combo.currentData()
         cur_text  = row.tmpl_combo.currentText()  # 直接入力テキストを保持
+        edited    = row.edited_item_name()
         candidates = self._tmpls_for_cat(cat_id)
         row.tmpl_combo.blockSignals(True)
         row.tmpl_combo.clear()
@@ -930,6 +967,8 @@ class IssuanceCounterWidget(QWidget):
                     row.tmpl_combo.setCurrentIndex(i)
                     restored = True
                     break
+        if restored and edited is not None:
+            row.tmpl_combo.setEditText(cur_text)
         if not restored:
             row.tmpl_combo.setCurrentIndex(0)
             # テンプレート未選択かつ直接入力テキストがあれば復元
@@ -1023,9 +1062,13 @@ class IssuanceCounterWidget(QWidget):
             tmpl    = next((t for t in self._templates if t.id == tmpl_id), None)
             if tmpl is not None:
                 price = row.price() or int(tmpl.unit_price)
+                edited = row.edited_item_name()
+                item_name = tmpl.name if edited is None else edited
+                if not item_name:
+                    continue
                 lines_data.append({
                     "item_template_id": tmpl.id,
-                    "item_name":        tmpl.name,
+                    "item_name":        item_name,
                     "quantity":         row.qty_spin.value(),
                     "unit":             row.unit(),
                     "unit_price":       price,
@@ -1165,6 +1208,140 @@ class IssuanceCounterWidget(QWidget):
             self._postal_worker.found.connect(self._address1_edit.setText)
             self._postal_worker.start()
 
+    # ── 承認 ─────────────────────────────────────────────
+
+    def _form_fields(self) -> dict:
+        """承認の対象になる入力値。_restore_content で同じ状態に戻せること。"""
+        fields = {
+            "member_number": self._member_number_edit.text(),
+            "org": self._org_name.text(), "kana": self._kana_edit.text(),
+            "dept": self._dept_edit.text(), "rep": self._rep_name_edit.text(),
+            "rep_kana": self._rep_kana_edit.text(),
+            "phone": self._phone_edit.text(), "email": self._email.text(),
+            "delivery": self._delivery.currentText(),
+            "issuer": self._issuer_combo.currentData(),
+            "seal": self._seal_combo.currentData(),
+        }
+        if self._doc_type_str == "invoice":
+            fields.update(
+                bank=self._bank_combo.currentData(),
+                show_person=self._show_person_chk.isChecked(),
+                due_date=self._due_date.date().toString("yyyy-MM-dd"),
+                window_envelope=self._window_envelope_chk.isChecked(),
+                postal=self._postal_code_edit.text(),
+                address1=self._address1_edit.text(),
+                address2=self._address2_edit.text())
+        if self._simplified:
+            fields.update(
+                count=self._count_spin.value(),
+                honorific=self._honorific_combo.currentText(),
+                issue_date=self._issue_date.date().toString("yyyy-MM-dd"),
+                include_copy=self._copy_chk.isChecked(),
+                a4=self._a4_chk.isChecked())
+        return fields
+
+    def _approval_content(self, lines_data: list[dict]) -> dict:
+        return {"doc_type": self._doc_type_str, "simplified": self._simplified,
+                "edit_id": self._edit_issuance_id,
+                "fields": self._form_fields(), "lines": lines_data}
+
+    def _approval_summary(self, lines_data: list[dict]) -> str:
+        f = self._form_fields()
+        kind = ("簡易インボイス" if self._simplified
+                else "請求書" if self._doc_type_str == "invoice" else "領収書")
+        if self._edit_issuance_id is not None:
+            kind += "の内容修正"
+        total = sum(int(l["unit_price"]) * int(l["quantity"]) for l in lines_data)
+        count = f.get("count", 1)
+        dest = f["org"] or f["rep"] or "（宛名なし）"
+        text = [f"{kind}　{dest}　¥{total:,}" + (f" × {count}枚" if count > 1 else "")]
+        text += [f"・{l['item_name']}　@{int(l['unit_price']):,}×{l['quantity']}{l['unit']}"
+                 for l in lines_data]
+        labels = [("担当者名", f["rep"]), ("所属・役職", f["dept"]),
+                  ("会員番号", f["member_number"]), ("発行方法", f["delivery"]),
+                  ("メール", f["email"] if f["delivery"] == "メール送付" else ""),
+                  ("発行元", self._issuer_combo.currentText()),
+                  ("発行日", f.get("issue_date", "")),
+                  ("敬称", f.get("honorific", "")),
+                  ("支払期日", f.get("due_date", "")),
+                  ("振込先", self._bank_combo.currentText()
+                   if self._doc_type_str == "invoice" else ""),
+                  ("住所", f"{f.get('postal', '')} {f.get('address1', '')} "
+                           f"{f.get('address2', '')}".strip()
+                   if f.get("window_envelope") else "")]
+        text += [f"{label}：{value}" for label, value in labels if value]
+        return "\n".join(text)
+
+    def _obtain_ticket(self, lines_data: list[dict]):
+        return approval_flow.obtain_approval(
+            self, "counter", self._approval_content(lines_data),
+            self._approval_summary(lines_data))
+
+    def _recall_request(self):
+        """自分が依頼した内容（承認待ち・承認済み）を選んで、入力欄に戻す。"""
+        session = get_session()
+        try:
+            choices = {}
+            for r in approval_service.requests_of(session, current_user.get_id()):
+                if r.kind != "counter" or r.status not in (
+                        approval_service.PENDING, approval_service.APPROVED):
+                    continue
+                content = approval_service.load_content(r)
+                if (content["doc_type"], content["simplified"], content["edit_id"]) != (
+                        self._doc_type_str, self._simplified, None):
+                    continue
+                label = f"[{r.status}] {r.created_at:%m/%d %H:%M} {r.summary.splitlines()[0]}"
+                choices[f"{label} (#{r.id})"] = content
+        finally:
+            session.close()
+        if not choices:
+            QMessageBox.information(self, "依頼なし", "呼び出せる依頼はありません。")
+            return
+        label, ok = QInputDialog.getItem(
+            self, "依頼を呼び出す", "依頼：", list(choices), 0, False)
+        if ok:
+            self._restore_content(choices[label])
+
+    def _restore_content(self, content: dict) -> None:
+        f = content["fields"]
+        for edit, key in (
+                (self._member_number_edit, "member_number"), (self._org_name, "org"),
+                (self._kana_edit, "kana"), (self._dept_edit, "dept"),
+                (self._rep_name_edit, "rep"), (self._rep_kana_edit, "rep_kana"),
+                (self._phone_edit, "phone"), (self._email, "email")):
+            edit.setText(f[key])
+
+        def _select(combo, data):
+            for i in range(combo.count()):
+                if combo.itemData(i) == data:
+                    combo.setCurrentIndex(i)
+
+        self._delivery.setCurrentText(f["delivery"])
+        _select(self._issuer_combo, f["issuer"])
+        _select(self._seal_combo, f["seal"])
+        if self._doc_type_str == "invoice":
+            _select(self._bank_combo, f["bank"])
+            self._show_person_chk.setChecked(f["show_person"])
+            self._due_date.setDate(QDate.fromString(f["due_date"], "yyyy-MM-dd"))
+            self._window_envelope_chk.setChecked(f["window_envelope"])
+            self._postal_code_edit.blockSignals(True)   # 住所の自動入力をさせない
+            self._postal_code_edit.setText(f["postal"])
+            self._postal_code_edit.blockSignals(False)
+            self._address1_edit.setText(f["address1"])
+            self._address2_edit.setText(f["address2"])
+        if self._simplified:
+            self._count_spin.setValue(f["count"])
+            self._honorific_combo.setCurrentText(f["honorific"])
+            self._issue_date.setDate(QDate.fromString(f["issue_date"], "yyyy-MM-dd"))
+            self._copy_chk.setChecked(f["include_copy"])
+            self._a4_chk.setChecked(f["a4"])
+        for row in list(self._rows):
+            self._remove_row(row)
+        for line in content["lines"]:
+            self._add_row()
+            self._populate_row_from_line(self._rows[-1], SimpleNamespace(**line))
+        self._update_total()
+
     # ── 発行 ─────────────────────────────────────────────
 
     def _derive_project_name(self) -> str:
@@ -1241,6 +1418,14 @@ class IssuanceCounterWidget(QWidget):
                 recipient_postal_code=self._postal_code_edit.text().strip(),
                 recipient_address=self._address1_edit.text().strip(),
                 recipient_address2=self._address2_edit.text().strip())
+        elif self._simplified:
+            qd = self._issue_date.date()
+            fields.update(
+                recipient_honorific=self._honorific_combo.currentText(),
+                issued_at=datetime(qd.year(), qd.month(), qd.day()))
+            kwargs.update(receipt_include_copy=self._copy_chk.isChecked(),
+                          receipt_count=self._count_spin.value(),
+                          receipt_a4=self._a4_chk.isChecked())
         else:
             # 発行時と同じく、メール送付の領収書は控えなし
             kwargs["receipt_include_copy"] = self._delivery.currentText() != "メール送付"
@@ -1330,6 +1515,9 @@ class IssuanceCounterWidget(QWidget):
         from app.services.print_service import open_pdf
         from app.utils import pdf_helpers
 
+        ticket = self._obtain_ticket(lines_data)
+        if ticket is None:
+            return
         session = get_session()
         issuances: list = []
         issued_numbers: list[str] = []
@@ -1426,6 +1614,7 @@ class IssuanceCounterWidget(QWidget):
             return
         finally:
             session.close()
+            ticket.finish(issued_numbers)
 
         if merged_path:
             open_pdf(merged_path)
@@ -1442,6 +1631,9 @@ class IssuanceCounterWidget(QWidget):
                 f"（{len(issued_numbers)}枚）を発行しました")
 
     def _issue(self):
+        if not may_issue():
+            QMessageBox.warning(self, "発行できません", ISSUE_DENIED)
+            return
         if self._simplified:
             self._issue_simplified()
             return
@@ -1534,6 +1726,10 @@ class IssuanceCounterWidget(QWidget):
         if doc_type == "invoice":
             qd = self._due_date.date()
             due_date = date(qd.year(), qd.month(), qd.day())
+        ticket = self._obtain_ticket(lines_data)
+        if ticket is None:
+            return
+        numbers: list[str] = []
         session  = get_session()
         try:
             from app.services.operation_log_service import add_log as _add_log
@@ -1592,6 +1788,7 @@ class IssuanceCounterWidget(QWidget):
                 _add_log(session, "発行", "issuance", iss.id,
                          f"{label} {iss.doc_number} 宛先：{iss.recipient_organization or iss.recipient_name}")
             issued_no = iss.doc_number   # セッションを閉じた後も表示に使う
+            numbers.append(issued_no)
             from app.utils import pdf_helpers
             _delivery_text = self._delivery.currentText()
             window_envelope = False
@@ -1687,12 +1884,14 @@ class IssuanceCounterWidget(QWidget):
                 # キャンセル・設定不備・送信失敗のいずれでも、送れなかったら印刷を提案する
                 outputted = mail_sent or self._offer_switch_to_print(session, iss, pdf_opts)
             if not outputted and self._handle_no_output(session, iss):
+                numbers.clear()   # 取り消したので、承認は残す
                 return   # 取り消した。入力は残っているので、そのまま発行し直せる
         except Exception as e:
             QMessageBox.critical(self, "発行エラー", str(e))
             return
         finally:
             session.close()
+            ticket.finish(numbers)
 
         if self._edit_issuance_id is not None:
             self.edit_completed.emit()

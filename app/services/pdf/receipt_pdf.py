@@ -5,6 +5,7 @@
   メール添付用: A6横・原本のみ
 """
 import os
+import re
 from datetime import date as date_type
 from reportlab.lib.pagesizes import A5
 from reportlab.lib.units import mm
@@ -26,6 +27,36 @@ C_TEXT_SUB   = HexColor("#555555")
 
 # 但し書きの折り返し文字数
 TADA_WRAP_CHARS = 25
+
+# 「実際のサイズ」で印刷しても外枠が欠けないように空ける、用紙端からの距離。
+# プリンタは端の数mmに印字できない。
+PRINT_SAFE_MARGIN = 7 * mm
+# 枠の下に出す「※簡易インボイス対象」が枠より下へ出る量（ベースライン＋字の下端）
+NOTE_DROP = 2.2 * mm
+NOTE_DEPTH = NOTE_DROP + 0.5 * mm
+
+# 途中で改行しないまとまり（上から順に優先）
+#   ・内訳「（@3,000×1名）」。末尾では続く「として」も一緒にし、「として」だけの行を作らない
+#   ・それ以外は1文字ずつ。ただし「（」は次の文字と、「）」「、」は前の文字と離さない
+_TADA_UNBREAKABLE = re.compile(
+    r"（@[^（）]*(?:（[^（）]*）[^（）]*)*）(?:として$|、)?"
+    r"|として$"
+    r"|（*.[）、]*", re.DOTALL)
+
+
+def _wrap_tada(desc: str) -> list[str]:
+    """但し書きを TADA_WRAP_CHARS 文字以内の行に分ける。
+
+    まとまりが行に入りきらないときは、まとまりごと次の行へ送る。"""
+    lines, cur = [], ""
+    for token in _TADA_UNBREAKABLE.findall(desc):
+        if cur and len(cur) + len(token) > TADA_WRAP_CHARS:
+            lines.append(cur)
+            cur = ""
+        cur += token
+    if cur:
+        lines.append(cur)
+    return lines
 
 
 def _seal_source(seal_image):
@@ -160,6 +191,20 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
               is_copy=False, reissue=False):
     c.saveState()
 
+    # x0〜h は紙面の組み方を決める枠。実際の描画は、縦横比を保ったまま中央へ
+    # 縮小して用紙端から PRINT_SAFE_MARGIN を確保する（組み方は変えない）。
+    page_w, page_h = c._pagesize
+    cx, cy = x0 + w / 2, y0 + h / 2
+    scale = 1.0
+    # 高さには枠の下の注記も含める
+    for half, center, page in ((w / 2, cx, page_w),
+                               (h / 2 + NOTE_DEPTH, cy, page_h)):
+        room = min(center, page - center) - PRINT_SAFE_MARGIN
+        scale = min(scale, room / half)
+    c.translate(cx, cy)
+    c.scale(scale, scale)
+    c.translate(-cx, -cy)
+
     P      = 2.0 * mm
     TM     = 2.0 * mm
     INDENT = 11.0 * mm
@@ -204,9 +249,8 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
     avail_w    = (x0 + w - P) - text_x
 
     if desc:
-        # 25文字ごとに折り返す。1行が枠からはみ出す場合のみ文字サイズを下げる。
-        d_lines = [desc[i:i + TADA_WRAP_CHARS]
-                   for i in range(0, len(desc), TADA_WRAP_CHARS)]
+        # 25文字以内で折り返す。1行が枠からはみ出す場合のみ文字サイズを下げる。
+        d_lines = _wrap_tada(desc)
         for tada_fs in (10, 9.5, 9, 8.5, 8, 7.5, 7, 6.5, 6):
             prefix_w = stringWidth(tada_label, FONT_NORMAL, tada_fs)
             if max(stringWidth(l, FONT_NORMAL, tada_fs) for l in d_lines) <= avail_w - prefix_w:
@@ -221,8 +265,9 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
         _company_info_natural_height(company, seal_image))
     fixed_h = TM + TITLE_H + NAME_H + AMT_H + UEKI_H + SEP_GAP + lower_natural_h
 
-    # 2行までは従来の行間。3行以上は枠内に収まるよう行間（と文字サイズ）を詰める。
-    if tada_n_lines <= 2:
+    # 2行までは従来の行間。3行以上や、枠に収まらないとき（A4に4面の1面は低い）は、
+    # 行間（と文字サイズ）を詰める。
+    if tada_n_lines <= 2 and h - fixed_h - 6.5 * mm * tada_n_lines >= 0:
         TADA_LINE_H = 6.5 * mm
     else:
         for TADA_LINE_H in (5.0 * mm, 4.5 * mm, 4.0 * mm, 3.6 * mm):
@@ -306,14 +351,14 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
     cur  -= AMT_H
 
     amount  = int(issuance.amount or 0)
-    amt_str = f"{amount:,}円"
+    amt_str = f"￥{amount:,}－"
     amt_sw  = stringWidth(amt_str, FONT_BOLD, 14)
 
     box_h    = AMT_H - 2.5 * mm
     box_y    = cur + 1.2 * mm
     baseline = box_y + box_h * 0.35
 
-    # 金額ブロック（ラベル・¥・数字・グレーボックス）全体を中央寄りへシフト
+    # 金額ブロック（ラベル・数字・グレーボックス）全体を中央寄りへシフト
     AMT_SHIFT = 12 * mm
 
     # 「金額」ラベル ── 数字と下端をそろえる
@@ -321,21 +366,19 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
     c.setFillColor(black)
     c.drawString(x0 + P + 11 * mm + AMT_SHIFT, baseline, "金額")
 
-    # ¥・数値の絶対 x 位置（元のボックス基準から計算）
-    yen_abs_x = x0 + 22.5 * mm + 12 * mm + AMT_SHIFT   # = x0 + 34.5mm + shift
+    # グレーボックスの基準位置と数値の絶対 x 位置（元のボックス基準から計算）
+    box_ref_x = x0 + 22.5 * mm + 12 * mm + AMT_SHIFT   # = x0 + 34.5mm + shift
     num_abs_x = x0 + 22.5 * mm + 18 * mm + AMT_SHIFT   # = x0 + 40.5mm + shift
 
     # グレーボックス：左余白 20% 削除・右余白 50% 削除
     orig_right_edge = x0 + 22.5 * mm + w * 0.60 + AMT_SHIFT
     right_gray = max(0.0, orig_right_edge - (num_abs_x + amt_sw))
-    box_x = yen_abs_x - 12 * mm * 0.80     # 左余白 12mm → 9.6mm
+    box_x = box_ref_x - 12 * mm * 0.80     # 左余白 12mm → 9.6mm
     box_w = (num_abs_x + amt_sw + right_gray * 0.50) - box_x
 
     c.setFillColor(C_GRAY_BOX)
     c.rect(box_x, box_y, box_w, box_h, fill=1, stroke=0)
     c.setFillColor(black)
-    c.setFont(FONT_NORMAL, 14)
-    c.drawString(yen_abs_x, box_y + box_h * 0.38, "¥")
     c.setFont(FONT_BOLD, 14)
     c.drawString(num_abs_x, baseline, amt_str)
 
@@ -402,7 +445,7 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
         # ベースラインを字の高さ分下げる
         c.setFont(FONT_NORMAL, 6)
         c.setFillColor(C_TEXT_SUB)
-        c.drawString(x0 + P, y0 - 2.2 * mm, "※簡易インボイス対象")
+        c.drawString(x0 + P, y0 - NOTE_DROP, "※簡易インボイス対象")
         c.setFillColor(black)
 
     c.restoreState()

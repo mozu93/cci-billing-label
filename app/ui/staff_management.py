@@ -11,7 +11,7 @@ from app.services.staff_service import (
     create_staff, get_all_staff, deactivate_staff, reactivate_staff,
     set_admin, has_any_admin, update_staff,
     get_department_heads,
-    import_staff_from_csv,
+    export_staff_to_excel, import_staff_from_csv, reset_password,
 )
 from app.utils import current_user
 
@@ -29,10 +29,11 @@ SCOL_STAT  = 6  # 状態
 
 class _StaffDialog(QDialog):
     def __init__(self, parent=None, name="", supervisor_id=None,
-                 is_department_head=False, email="", department_heads=None):
+                 is_department_head=False, email="", department_heads=None,
+                 supervisor2_id=None):
         super().__init__(parent)
         self.setWindowTitle("職員の登録" if not name else "職員の編集")
-        self.resize(360, 160)
+        self.resize(360, 190)
         layout = QVBoxLayout(self)
         form = QFormLayout()
         form.setVerticalSpacing(6)
@@ -40,15 +41,16 @@ class _StaffDialog(QDialog):
 
         self._name = QLineEdit(name)
 
-        self._sup_combo = QComboBox()
-        self._sup_combo.addItem("（なし）", None)
-        for s in (department_heads or []):
-            self._sup_combo.addItem(f"{s.name}　{s.email or ''}", s.id)
-        if supervisor_id is not None:
-            for i in range(self._sup_combo.count()):
-                if self._sup_combo.itemData(i) == supervisor_id:
-                    self._sup_combo.setCurrentIndex(i)
-                    break
+        def _supervisor_combo(selected_id):
+            combo = QComboBox()
+            combo.addItem("（なし）", None)
+            for s in (department_heads or []):
+                combo.addItem(f"{s.name}　{s.email or ''}", s.id)
+            combo.setCurrentIndex(max(combo.findData(selected_id), 0))
+            return combo
+
+        self._sup_combo = _supervisor_combo(supervisor_id)
+        self._sup2_combo = _supervisor_combo(supervisor2_id)
 
         self._head_chk = QCheckBox("この職員自身が所属長である")
         self._head_chk.setChecked(is_department_head)
@@ -58,6 +60,7 @@ class _StaffDialog(QDialog):
 
         form.addRow("氏名 *",        self._name)
         form.addRow("担当所属長",    self._sup_combo)
+        form.addRow("担当所属長2",   self._sup2_combo)
         form.addRow("所属長フラグ",  self._head_chk)
         form.addRow("メールアドレス", self._email)
         layout.addLayout(form)
@@ -81,9 +84,10 @@ class _StaffDialog(QDialog):
             return
         self.accept()
 
-    def values(self) -> tuple[str, int | None, bool, str]:
+    def values(self) -> tuple[str, int | None, int | None, bool, str]:
         return (self._name.text().strip(),
                 self._sup_combo.currentData(),
+                self._sup2_combo.currentData(),
                 self._head_chk.isChecked(),
                 self._email.text().strip())
 
@@ -142,30 +146,39 @@ class StaffManagementWidget(QWidget):
         self._btn_deact.clicked.connect(self._deactivate)
         self._btn_react.clicked.connect(self._reactivate)
         self._btn_toggle_admin.clicked.connect(self._toggle_admin)
+        self._btn_reset_pw = QPushButton("パスワードをリセット")
+        self._btn_reset_pw.clicked.connect(self._reset_password)
         for btn in (self._btn_add, self._btn_edit, self._btn_deact,
-                    self._btn_react, self._btn_toggle_admin):
+                    self._btn_react, self._btn_toggle_admin, self._btn_reset_pw):
             admin_row.addWidget(btn)
         admin_row.addStretch()
         staff_vbox.addLayout(admin_row)
 
         self._admin_btns = [
             self._btn_add, self._btn_edit, self._btn_deact, self._btn_react,
-            self._btn_toggle_admin,
+            self._btn_toggle_admin, self._btn_reset_pw,
         ]
         layout.addWidget(grp_staff)
 
         # ── CSVインポートセクション ───────────────────────────────
-        grp_csv = QGroupBox("CSVインポート（追記）")
+        grp_csv = self._grp_csv = QGroupBox("CSV / Excel の出力と取込")
         csv_layout = QVBoxLayout(grp_csv)
         csv_layout.setSpacing(6)
 
         desc = QLabel(
-            "CSV/Excelから職員を一括追加します。同名の職員はスキップされます。\n"
-            "対応列：氏名（必須）・メールアドレス・所属長フラグ（○/1）・担当所属長（氏名）"
-        )
+            "「エクスポート」で出力したファイルを編集して、そのまま取り込めます。\n"
+            "同じ職員は上書き、IDが空欄の行は追加します。ファイルに無い職員は残ります。\n"
+            "列：ID・氏名・メール・所属長（○）・担当所属長・担当所属長2")
         desc.setWordWrap(True)
         desc.setStyleSheet("color:#555; font-size:11px;")
         csv_layout.addWidget(desc)
+
+        export_row = QHBoxLayout()
+        self._btn_export = QPushButton("エクスポート（Excel）")
+        self._btn_export.clicked.connect(self._export)
+        export_row.addWidget(self._btn_export)
+        export_row.addStretch()
+        csv_layout.addLayout(export_row)
 
         file_row = QHBoxLayout()
         self._csv_path = QLineEdit()
@@ -209,11 +222,12 @@ class StaffManagementWidget(QWidget):
             staff_list = get_all_staff(session)
             rows = []
             for s in staff_list:
-                sup_label = ""
-                if s.supervisor_id and s.supervisor:
-                    sup_label = s.supervisor.name
+                names = {x.id: x.name for x in staff_list}
+                sup_label = "、".join(
+                    names[i] for i in (s.supervisor_id, s.supervisor2_id)
+                    if i in names)
                 rows.append((
-                    s.id, s.name, sup_label, s.supervisor_id,
+                    s.id, s.name, sup_label, s.supervisor_id, s.supervisor2_id,
                     s.is_department_head, s.email or "",
                     s.is_admin, s.is_active,
                 ))
@@ -221,13 +235,15 @@ class StaffManagementWidget(QWidget):
             session.close()
 
         self._table.setRowCount(0)
-        for sid, name, sup_label, sup_id, is_head, email, is_admin, is_active in rows:
+        for (sid, name, sup_label, sup_id, sup2_id,
+             is_head, email, is_admin, is_active) in rows:
             row = self._table.rowCount()
             self._table.insertRow(row)
             self._table.setItem(row, SCOL_ID,   QTableWidgetItem(str(sid)))
             self._table.setItem(row, SCOL_NAME,  QTableWidgetItem(name))
             item_sup = QTableWidgetItem(sup_label)
             item_sup.setData(Qt.ItemDataRole.UserRole, sup_id)
+            item_sup.setData(Qt.ItemDataRole.UserRole + 1, sup2_id)
             self._table.setItem(row, SCOL_SUP,   item_sup)
             self._table.setItem(row, SCOL_HEAD,
                                 QTableWidgetItem("○" if is_head else "－"))
@@ -241,6 +257,8 @@ class StaffManagementWidget(QWidget):
         can = self._can_admin()
         for btn in self._admin_btns:
             btn.setVisible(can)
+        # CSVでは所属長フラグも付けられるので、管理者だけに出す
+        self._grp_csv.setVisible(can)
 
     def _selected_staff_id(self) -> int | None:
         row = self._table.currentRow()
@@ -253,10 +271,10 @@ class StaffManagementWidget(QWidget):
         dlg = _StaffDialog(self, department_heads=self._department_heads)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        name, sup_id, is_head, email = dlg.values()
+        name, sup_id, sup2_id, is_head, email = dlg.values()
         session = get_session()
         try:
-            create_staff(session, name, supervisor_id=sup_id,
+            create_staff(session, name, supervisor_id=sup_id, supervisor2_id=sup2_id,
                          is_department_head=is_head, email=email)
         except Exception as e:
             QMessageBox.critical(self, "エラー", str(e))
@@ -273,6 +291,8 @@ class StaffManagementWidget(QWidget):
             return
         row = self._table.currentRow()
         current_sup_id = self._table.item(row, SCOL_SUP).data(Qt.ItemDataRole.UserRole)
+        current_sup2_id = self._table.item(row, SCOL_SUP).data(
+            Qt.ItemDataRole.UserRole + 1)
         current_head = self._table.item(row, SCOL_HEAD).text() == "○"
         current_email = self._table.item(row, SCOL_EMAIL).text()
         self._load_department_heads()
@@ -280,16 +300,18 @@ class StaffManagementWidget(QWidget):
             self,
             name=self._table.item(row, SCOL_NAME).text(),
             supervisor_id=current_sup_id,
+            supervisor2_id=current_sup2_id,
             is_department_head=current_head,
             email=current_email,
             department_heads=self._department_heads,
         )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        name, sup_id, is_head, email = dlg.values()
+        name, sup_id, sup2_id, is_head, email = dlg.values()
         session = get_session()
         try:
             update_staff(session, staff_id, name, supervisor_id=sup_id,
+                         supervisor2_id=sup2_id,
                          is_department_head=is_head, email=email)
         except Exception as e:
             QMessageBox.critical(self, "エラー", str(e))
@@ -351,6 +373,24 @@ class StaffManagementWidget(QWidget):
             session.close()
         self._load_staff()
 
+    def _reset_password(self):
+        staff_id = self._selected_staff_id()
+        if staff_id is None:
+            QMessageBox.warning(self, "選択エラー", "スタッフを選択してください。")
+            return
+        name = self._table.item(self._table.currentRow(), SCOL_NAME).text()
+        if QMessageBox.question(
+                self, "パスワードのリセット",
+                f"「{name}」のパスワードを消去します。\n"
+                "次にこの担当者を選んだときに、新しいパスワードを設定します。\nよろしいですか？"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        session = get_session()
+        try:
+            reset_password(session, staff_id)
+        finally:
+            session.close()
+
     # ── CSVインポート ──────────────────────────────────────────────
 
     def _csv_browse(self):
@@ -363,14 +403,33 @@ class StaffManagementWidget(QWidget):
             self._btn_csv_import.setEnabled(True)
             self._csv_result.setText("")
 
+    def _export(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "職員のエクスポート", "職員一覧.xlsx", "Excel (*.xlsx)")
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        session = get_session()
+        try:
+            count = export_staff_to_excel(session, path)
+        except OSError as e:
+            QMessageBox.warning(
+                self, "出力できません",
+                f"ファイルを保存できませんでした。Excelで開いていないか確認してください。\n{e}")
+            return
+        finally:
+            session.close()
+        QMessageBox.information(self, "エクスポート", f"{count}人を出力しました。\n{path}")
+
     def _csv_import(self):
         path = self._csv_path.text()
         if not path:
             return
         session = get_session()
         try:
-            added, skipped = import_staff_from_csv(session, path)
-            self._csv_result.setText(f"追加：{added} 件　スキップ：{skipped} 件")
+            added, updated = import_staff_from_csv(session, path)
+            self._csv_result.setText(f"追加：{added} 件　更新：{updated} 件")
             self._csv_result.setStyleSheet("color:green; font-weight:bold;")
         except Exception as e:
             self._csv_result.setText(f"エラー：{e}")

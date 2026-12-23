@@ -27,8 +27,10 @@ def _check_password(raw: str, stored: str) -> bool:
 def create_staff(session: Session, name: str,
                  supervisor_id: int | None = None,
                  is_department_head: bool = False,
-                 email: str = "") -> Staff:
+                 email: str = "",
+                 supervisor2_id: int | None = None) -> Staff:
     staff = Staff(name=name, supervisor_id=supervisor_id,
+                  supervisor2_id=supervisor2_id,
                   is_department_head=is_department_head,
                   email=email or None)
     session.add(staff)
@@ -73,10 +75,12 @@ def update_staff_name(session: Session, staff_id: int, name: str) -> Staff:
 def update_staff(session: Session, staff_id: int, name: str,
                  supervisor_id: int | None = None,
                  is_department_head: bool = False,
-                 email: str = "") -> Staff:
+                 email: str = "",
+                 supervisor2_id: int | None = None) -> Staff:
     staff = session.get(Staff, staff_id)
     staff.name = name
     staff.supervisor_id = supervisor_id
+    staff.supervisor2_id = supervisor2_id
     staff.is_department_head = is_department_head
     staff.email = email.strip() or None
     session.commit()
@@ -90,71 +94,195 @@ def get_department_heads(session: Session) -> list[Staff]:
             .all())
 
 
-def import_staff_from_csv(session: Session, file_path: str) -> tuple[int, int]:
-    """CSVから職員を追加インポートする。同名の職員はスキップ。
+def get_supervisor_emails(session: Session, staff_id: int | None) -> list[str]:
+    """職員の担当所属長（最大2人）のメールアドレス。重複と未登録は除く。"""
+    staff = session.get(Staff, staff_id) if staff_id else None
+    if staff is None:
+        return []
+    emails: list[str] = []
+    for supervisor_id in (staff.supervisor_id, staff.supervisor2_id):
+        supervisor = session.get(Staff, supervisor_id) if supervisor_id else None
+        email = (supervisor.email or "").strip() if supervisor else ""
+        if email and email not in emails:
+            emails.append(email)
+    return emails
 
-    対応ヘッダー（大文字小文字・スペース不問）:
-      氏名 / 名前 / name
-      メール / メールアドレス / email
-      所属長 / 所属長フラグ / is_head  →  ○/1/true で所属長フラグON
-      担当所属長 / 上司 / supervisor     →  既存職員の氏名で参照
 
-    Returns: (追加件数, スキップ件数)
+EXPORT_HEADERS = ["ID", "氏名", "メール", "所属長", "担当所属長", "担当所属長2"]
+
+
+def export_staff_to_excel(session: Session, file_path: str) -> int:
+    """有効な職員を、そのまま取り込み直せる形の Excel に出力する。件数を返す。
+
+    パスワードと管理者の設定は出力しない。
     """
+    import openpyxl
+
+    names = {s.id: s.name for s in session.query(Staff).all()}
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "職員"
+    sheet.append(EXPORT_HEADERS)
+    staff_list = get_active_staff(session)
+    for staff in staff_list:
+        sheet.append([
+            staff.id, staff.name, staff.email or "",
+            "○" if staff.is_department_head else "",
+            names.get(staff.supervisor_id, ""),
+            names.get(staff.supervisor2_id, ""),
+        ])
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"      # 「=」で始まっても数式にしない
+    for letter, width in zip("ABCDEF", (6, 18, 30, 8, 18, 18), strict=True):
+        sheet.column_dimensions[letter].width = width
+    sheet.freeze_panes = "C2"
+    book.save(file_path)
+    return len(staff_list)
+
+
+_IMPORT_KEYS = {
+    "id":     {"id", "職員id"},
+    "name":   {"氏名", "名前", "name"},
+    "email":  {"メール", "メールアドレス", "email"},
+    "head":   {"所属長", "所属長フラグ", "is_head"},
+    "sup":    {"担当所属長", "上司", "supervisor"},
+    "sup2":   {"担当所属長2", "担当所属長２", "supervisor2"},
+}
+
+
+def _read_staff_rows(file_path: str) -> list[dict]:
+    """ファイルの各行を {項目: 値} にする。列が無い項目はキーを持たない。"""
     import csv
     import pathlib
 
-    suffix = pathlib.Path(file_path).suffix.lower()
-    rows: list[dict] = []
-    if suffix in (".xlsx", ".xls"):
+    def _text(value) -> str:
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        return "" if value is None else str(value).strip()
+
+    if pathlib.Path(file_path).suffix.lower() in (".xlsx", ".xls"):
         import openpyxl
-        wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
-        ws = wb.active
-        headers = [str(c.value or "").strip() for c in next(ws.iter_rows(max_row=1))]
-        for excel_row in ws.iter_rows(min_row=2, values_only=True):
-            rows.append({h: (str(v).strip() if v is not None else "") for h, v in zip(headers, excel_row, strict=False)})
-        wb.close()
+        book = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+        table = [list(r) for r in book.active.iter_rows(values_only=True)]
+        book.close()
     else:
-        with open(file_path, encoding="utf-8-sig", newline="") as f:
-            rows = list(csv.DictReader(f))
+        try:
+            with open(file_path, encoding="utf-8-sig", newline="") as f:
+                table = list(csv.reader(f))
+        except UnicodeDecodeError:        # Excel で保存し直した CSV
+            with open(file_path, encoding="cp932", newline="") as f:
+                table = list(csv.reader(f))
+    if not table:
+        return []
 
-    _NAME_KEYS  = {"氏名", "名前", "name"}
-    _EMAIL_KEYS = {"メール", "メールアドレス", "email"}
-    _HEAD_KEYS  = {"所属長", "所属長フラグ", "is_head"}
-    _SUP_KEYS   = {"担当所属長", "上司", "supervisor"}
+    columns = {}
+    for index, header in enumerate(table[0]):
+        label = _text(header).lower().replace(" ", "")
+        for field, keys in _IMPORT_KEYS.items():
+            if label in keys:
+                columns[field] = index
+    if "name" not in columns:
+        raise ValueError("「氏名」の列がありません。")
+    rows = []
+    for number, values in enumerate(table[1:], start=2):
+        row = {field: _text(values[i]) if i < len(values) else ""
+               for field, i in columns.items()}
+        if any(row.values()):
+            row["line"] = number
+            rows.append(row)
+    return rows
 
-    def _find(row: dict, keys: set) -> str:
-        for k in row:
-            if k.lower().replace(" ", "") in {x.lower().replace(" ", "") for x in keys}:
-                return row[k].strip()
-        return ""
 
-    existing = {s.name: s for s in session.query(Staff).all()}
-    added = skipped = 0
+def import_staff_from_csv(session: Session, file_path: str) -> tuple[int, int]:
+    """CSV / Excel から職員を追加・更新する。
 
+    ID があれば ID で、無ければ氏名で既存の職員を探し、見つかれば上書きする。
+    ファイルに列が無い項目は変えない。ファイルに無い職員は削除しない。
+    誤りがあれば ValueError にして、何も変更しない。
+
+    対応ヘッダー: ID / 氏名 / メール / 所属長（○で ON）/ 担当所属長 / 担当所属長2
+
+    Returns: (追加件数, 更新件数)
+    """
+    rows = _read_staff_rows(file_path)
+    try:
+        result = _apply_staff_rows(session, rows)
+        session.commit()
+        return result
+    except Exception:
+        session.rollback()
+        raise
+
+
+def _apply_staff_rows(session: Session, rows: list[dict]) -> tuple[int, int]:
+    everyone = session.query(Staff).all()
+    by_id = {s.id: s for s in everyone}
+    by_name = {s.name: s for s in everyone}
+
+    def _values(staff):
+        return (staff.name, staff.email or "", bool(staff.is_department_head),
+                staff.supervisor_id, staff.supervisor2_id)
+
+    before = {s.id: _values(s) for s in everyone}
+    targets: list[tuple[Staff, dict]] = []
+    added: list[Staff] = []
+    seen: set[int] = set()
     for row in rows:
-        name = _find(row, _NAME_KEYS)
+        line, name = row["line"], row["name"]
         if not name:
-            continue
-        if name in existing:
-            skipped += 1
-            continue
+            raise ValueError(f"{line}行目：氏名が空欄です。")
+        if row.get("id"):
+            staff = by_id.get(int(row["id"])) if row["id"].isdigit() else None
+            if staff is None:
+                raise ValueError(
+                    f"{line}行目：ID {row['id']} の職員はいません。"
+                    "新しい職員はIDを空欄にしてください。")
+        else:
+            staff = by_name.get(name)
+        if staff is None:
+            staff = Staff(name=name, is_department_head=False)
+            session.add(staff)
+            session.flush()
+            by_name[name] = staff
+            added.append(staff)
+        if staff.id in seen:
+            raise ValueError(f"{line}行目：同じ職員の行が重複しています（{name}）。")
+        seen.add(staff.id)
+        targets.append((staff, row))
 
-        email      = _find(row, _EMAIL_KEYS)
-        head_raw   = _find(row, _HEAD_KEYS)
-        is_head    = head_raw.lower() in ("○", "1", "true", "yes", "はい")
-        sup_name   = _find(row, _SUP_KEYS)
-        sup_id     = existing[sup_name].id if sup_name and sup_name in existing else None
+    for staff, row in targets:
+        staff.name = row["name"]
+        if "email" in row:
+            staff.email = row["email"] or None
+        if "head" in row:
+            staff.is_department_head = row["head"].lower() in (
+                "○", "〇", "1", "true", "yes", "はい")
 
-        staff = Staff(name=name, email=email or None,
-                      is_department_head=is_head, supervisor_id=sup_id)
-        session.add(staff)
-        session.flush()
-        existing[name] = staff
-        added += 1
+    # 担当所属長は、全員の氏名が確定してから氏名で引く
+    final: dict[str, list[Staff]] = {}
+    for staff in [*everyone, *added]:
+        final.setdefault(staff.name, []).append(staff)
+    for staff, row in targets:
+        if len(final[staff.name]) > 1:
+            raise ValueError(f"{row['line']}行目：氏名が重複しています（{staff.name}）。")
+        for key, attribute in (("sup", "supervisor_id"), ("sup2", "supervisor2_id")):
+            if key not in row:
+                continue
+            boss_name = row[key]
+            current = by_id.get(getattr(staff, attribute))
+            if current is not None and current.name == boss_name:
+                continue
+            matches = final.get(boss_name, [])
+            if boss_name and len(matches) != 1:
+                raise ValueError(
+                    f"{row['line']}行目：担当所属長「{boss_name}」が特定できません。")
+            setattr(staff, attribute, matches[0].id if boss_name else None)
 
-    session.commit()
-    return added, skipped
+    updated = sum(1 for staff, _ in targets
+                  if staff.id in before and _values(staff) != before[staff.id])
+    return len(added), updated
 
 
 # ── パスワード管理 ────────────────────────────────────────

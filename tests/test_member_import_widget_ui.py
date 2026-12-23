@@ -118,3 +118,21 @@ def test_duplicate_assignment_is_warned_and_blocks_import(qtbot, tmp_path, monke
 
     _select(dlg, "列B", "")
     assert dlg._row_state(0) == "assigned"
+
+
+def test_list_shows_title_before_name(qtbot, memory_db):
+    from app.database.connection import get_session
+    from app.database.models import Member
+    s = get_session()
+    s.add(Member(organization_name="○○商店", department="代表取締役",
+                 representative_name="山田太郎"))
+    s.commit()
+    s.close()
+    w = MemberImportWidget()
+    qtbot.addWidget(w)
+    headers = [w._table.horizontalHeaderItem(c).text()
+               for c in range(w._table.columnCount())]
+    col = headers.index("所属・役職")
+    assert headers[col + 1] == "氏名"
+    assert w._table.item(0, col).text() == "代表取締役"
+    assert w._table.item(0, col + 1).text() == "山田太郎"

@@ -9,6 +9,8 @@ from PyQt6.QtWidgets import (
     QFrame, QGridLayout,
 )
 from PyQt6.QtCore import Qt, QTimer, QDate
+from app.ui.staff_auth import may_issue, ISSUE_DENIED
+from app.ui import approval_flow
 from app.database.connection import get_session
 from app.services.project_service import (
     get_projects, get_project_members, get_project_templates,
@@ -579,6 +581,7 @@ class IssuanceFromProjectWidget(QWidget):
                     self._btn_export_xlsx, self._btn_import_xlsx):
             btn.setEnabled(not is_all)
         self._btn_issue.setToolTip("件名を選択すると発行できます" if is_all else "")
+        self._refresh_issue_permission()
         self._setup_table_columns()
         self._select_project_issuer(project_id)
         self._load_members()
@@ -1300,7 +1303,7 @@ class IssuanceFromProjectWidget(QWidget):
                 self, "PDFの保存先フォルダを選択", get_pdf_output_dir()
             )
             if not save_dir:
-                return errors  # キャンセル → DB変更なしで終了
+                return errors, []  # キャンセル → DB変更なしで終了
 
         # ── 発行 → PDF生成（失敗時は発行を取り消す）──────────────
         session = get_session()
@@ -1611,7 +1614,68 @@ class IssuanceFromProjectWidget(QWidget):
         target.setDate(QDate(chosen.year, chosen.month, chosen.day))
         return True
 
+    def _refresh_issue_permission(self):
+        if not may_issue():
+            self._btn_issue.setEnabled(False)
+            self._btn_issue.setToolTip(ISSUE_DENIED)
+
+    def _issue_with_approval(self, rows: list):
+        """承認を取ってから発行する。発行しなかったら None。"""
+        content, summary = self._approval_request(rows)
+        ticket = approval_flow.obtain_approval(self, "batch", content, summary)
+        if ticket is None:
+            return None
+        numbers: list[str] = []
+        try:
+            errors, notify_items = self._do_issue_rows(rows)
+            numbers = [item["doc_number"] for item in notify_items]
+        finally:
+            ticket.finish(numbers)
+        return errors, notify_items
+
+    def _approval_request(self, rows: list) -> tuple[dict, str]:
+        """まとめて発行の、承認の対象になる内容と、承認者に見せる要約。"""
+        is_invoice = self._doc_type == "invoice"
+        doc_date = (self._due_date if is_invoice else self._issued_date).date()
+        entries, lines, total = [], [], 0
+        session = get_session()
+        try:
+            for row_idx, (pm_id, _invoice_id, _receipt_id) in rows:
+                pm = get_project_member(session, pm_id)
+                quantities = self._get_row_quantities(row_idx)
+                prices = self._get_row_prices(row_idx)
+                amount = sum(qty * (prices or {}).get(tmpl, 0)
+                             for tmpl, qty in (quantities or {}).items())
+                entries.append({"member": pm_id, "name": pm.organization_name,
+                                "email": pm.email, "quantities": quantities,
+                                "prices": prices})
+                lines.append(f"・{pm.organization_name}　¥{amount:,}")
+                total += amount
+        finally:
+            session.close()
+        content = {
+            "doc_type": self._doc_type,
+            "project": self._proj_combo.currentData(),
+            "date": doc_date.toString("yyyy-MM-dd"),
+            "delivery": self._delivery_combo.currentText(),
+            "issuer": self._issuer_combo.currentData(),
+            "bank": self._bank_combo.currentData(),
+            "seal": self._seal_combo.currentData(),
+            "rows": entries,
+        }
+        label = "請求書" if is_invoice else "領収書"
+        head = [
+            f"まとめて発行（{label}）　{self._proj_combo.currentText()}　"
+            f"{len(entries)}件　合計 ¥{total:,}",
+            f"{'支払期日' if is_invoice else '発行日'}：{content['date']}",
+            f"発行方法：{content['delivery']}　発行元：{self._issuer_combo.currentText()}",
+        ]
+        return content, "\n".join(head + lines)
+
     def _issue_checked(self):
+        if not may_issue():
+            QMessageBox.warning(self, "発行できません", ISSUE_DENIED)
+            return
         targets = self._checked_rows()
         if not targets:
             QMessageBox.information(self, "未選択",
@@ -1619,13 +1683,19 @@ class IssuanceFromProjectWidget(QWidget):
             return
         if not self._confirm_issue(len(targets)):
             return
-        errors, notify_items = self._do_issue_rows(targets)
+        result = self._issue_with_approval(targets)
+        if result is None:
+            return
+        errors, notify_items = result
         if errors:
             QMessageBox.critical(self, "PDF生成エラー", "\n".join(errors))
         self._send_admin_notification(notify_items)
         self._load_members()
 
     def _issue_all(self):
+        if not may_issue():
+            QMessageBox.warning(self, "発行できません", ISSUE_DENIED)
+            return
         project_id = self._proj_combo.currentData()
         if project_id is None:
             return
@@ -1644,7 +1714,10 @@ class IssuanceFromProjectWidget(QWidget):
                 all_rows.append((r, data_item.data(Qt.ItemDataRole.UserRole)))
         if not self._confirm_issue(len(all_rows)):
             return
-        errors, notify_items = self._do_issue_rows(all_rows)
+        result = self._issue_with_approval(all_rows)
+        if result is None:
+            return
+        errors, notify_items = result
         if errors:
             QMessageBox.critical(self, "PDF生成エラー", "\n".join(errors))
         self._send_admin_notification(notify_items)
@@ -1666,15 +1739,11 @@ class IssuanceFromProjectWidget(QWidget):
             return
         session = get_session()
         try:
-            from app.services.staff_service import get_staff
-            staff = get_staff(session, staff_id)
-            supervisor_email = ""
-            if staff and staff.supervisor_id:
-                sup = get_staff(session, staff.supervisor_id)
-                supervisor_email = (sup.email or "").strip() if sup else ""
+            from app.services.staff_service import get_supervisor_emails
+            supervisor_emails = get_supervisor_emails(session, staff_id)
         finally:
             session.close()
-        if not supervisor_email:
+        if not supervisor_emails:
             return
 
         import html as _html
@@ -1713,6 +1782,6 @@ class IssuanceFromProjectWidget(QWidget):
         # QThread(self) にすると、送信後も止まらないスレッドが画面と一緒に破棄され、
         # アプリ終了時に Qt がプロセスを強制終了していた（0xC0000409）。
         # 画面に結びつかない Python スレッドで送り、終了時は送信完了を待つ（daemon=False）
-        worker = M365MailWorker(client_id, tenant_id, [supervisor_email], subject, body_html)
+        worker = M365MailWorker(client_id, tenant_id, supervisor_emails, subject, body_html)
         threading.Thread(target=worker.run, name="admin-notification",
                          daemon=False).start()

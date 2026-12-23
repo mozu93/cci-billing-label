@@ -14,16 +14,18 @@ COL_CHK  = 0
 COL_NO   = 1
 COL_ORG  = 2
 COL_KANA = 3
-COL_NAME = 4
-COL_TEL  = 5
-COL_MAIL = 6
+COL_DEPT = 4
+COL_NAME = 5
+COL_TEL  = 6
+COL_MAIL = 7
 
-_HEADERS = ["", "会員番号", "事業所名", "フリガナ", "氏名", "電話番号", "メール"]
+_HEADERS = ["", "会員番号", "事業所名", "フリガナ", "所属・役職", "氏名", "電話番号", "メール"]
 
 _COL_TO_FIELD = {
     COL_NO:   "member_number",
     COL_ORG:  "organization_name",
     COL_KANA: "organization_kana",
+    COL_DEPT: "department",
     COL_NAME: "representative_name",
     COL_TEL:  "phone",
     COL_MAIL: "email",
@@ -335,6 +337,8 @@ class MemberImportWidget(QWidget):
         self._table.setColumnWidth(COL_ORG, 220)
         hdr.setSectionResizeMode(COL_KANA, QHeaderView.ResizeMode.Interactive)
         self._table.setColumnWidth(COL_KANA, 130)
+        hdr.setSectionResizeMode(COL_DEPT, QHeaderView.ResizeMode.Interactive)
+        self._table.setColumnWidth(COL_DEPT, 120)
         hdr.setSectionResizeMode(COL_NAME, QHeaderView.ResizeMode.Interactive)
         self._table.setColumnWidth(COL_NAME, 100)
         hdr.setSectionResizeMode(COL_TEL,  QHeaderView.ResizeMode.Interactive)

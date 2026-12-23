@@ -422,6 +422,53 @@ def cancel_unoutput_issuance(session: Session, issuance: Issuance) -> None:
             f"{label} {number} 出力なしのため取消（欠番）")
 
 
+VOID_STATUS = "取消"
+
+
+def void_receipts(session: Session, issuance_ids: list[int], reason: str,
+                  staff_id: int | None = None,
+                  staff_name: str = "") -> list[str]:
+    """単発発行の領収書を取り消し、取り消した番号を返す。
+
+    事前に発行して余った分や書き損じ用。書類と番号は「取消」として残し、
+    発行と同時に記録した入金だけを削除する。
+    対象は、その領収書自体に入金があるものに限る。請求書から作った領収書は
+    入金が請求書側にあり、請求書の支払状態も戻す必要があるため扱わない。
+    1件でも対象外があれば、何も変更せず ValueError。
+    """
+    from app.database.models import OperationLog
+    from app.services import permission_service
+    if not permission_service.can_void(session, staff_id):
+        raise ValueError("取消できるのは管理者だけです。")
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("取消の理由を入力してください。")
+    targets = []
+    for iss_id in issuance_ids:
+        iss = session.get(Issuance, iss_id)
+        if iss is None:
+            raise ValueError("発行データが見つかりません。")
+        payments = session.query(Payment).filter_by(issuance_id=iss.id).all()
+        if iss.doc_type != "receipt" or iss.status != "支払済み" or not payments:
+            raise ValueError(
+                f"{iss.doc_number}：取り消せません。\n"
+                "取消できるのは、単発発行した支払済みの領収書だけです。")
+        targets.append((iss, payments))
+
+    for iss, payments in targets:
+        for payment in payments:
+            session.delete(payment)
+        iss.status = VOID_STATUS
+        # 入金を消すので、記録と同じトランザクションで理由を残す
+        session.add(OperationLog(
+            staff_id=staff_id, staff_name=staff_name,
+            action="発行取消", target_type="issuance", target_id=iss.id,
+            detail=(f"領収書 {iss.doc_number} ¥{int(iss.amount):,} を取消"
+                    f"　理由：{reason}")))
+    session.commit()
+    return [iss.doc_number for iss, _ in targets]
+
+
 def revert_to_prepared(session: Session, issuance: Issuance) -> None:
     """まとめて発行でメールを送らなかった書類を「準備中」に戻す。
 
@@ -451,8 +498,7 @@ def build_preview_issuance(lines_data: list[dict], doc_type: str,
         doc_type=doc_type,
         doc_number=PREVIEW_DOC_NUMBER,
         amount=total,
-        issued_at=datetime.now(),
-        **fields,
+        **{"issued_at": datetime.now(), **fields},
     )
     issuance.lines = [
         IssuanceLine(

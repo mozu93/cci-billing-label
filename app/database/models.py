@@ -32,8 +32,31 @@ class Staff(Base):
     supervisor_name  = Column(String(100), default="")   # 旧カラム（未使用）
     supervisor_email = Column(String(200), default="")   # 旧カラム（未使用）
     supervisor_id = Column(Integer, ForeignKey("staff.id"), nullable=True)
+    # 担当所属長の2人目（不在時に備える）
+    supervisor2_id = Column(Integer, ForeignKey("staff.id"), nullable=True)
     supervisor = relationship("Staff", foreign_keys="Staff.supervisor_id", remote_side="Staff.id")
     created_at = Column(DateTime, default=datetime.now)
+
+
+class IssuanceApproval(Base):
+    """発行の承認依頼。内容（content）ごとに1回だけ使える。"""
+    __tablename__ = "issuance_approvals"
+    id = Column(Integer, primary_key=True)
+    # 職員を整理しても記録が残るよう、外部キーにせず氏名も持つ
+    requester_id = Column(Integer, nullable=False)
+    requester_name = Column(String(100), default="")
+    kind = Column(String(20), nullable=False)      # counter / batch
+    content = Column(Text, nullable=False)
+    fingerprint = Column(String(64), nullable=False, index=True)
+    summary = Column(Text, default="")
+    status = Column(String(20), nullable=False, index=True)
+    approver_id = Column(Integer, nullable=True)
+    approver_name = Column(String(100), default="")
+    comment = Column(Text, default="")
+    doc_numbers = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.now)
+    decided_at = Column(DateTime, nullable=True)
+    used_at = Column(DateTime, nullable=True)
 
 
 class CompanySettings(Base):

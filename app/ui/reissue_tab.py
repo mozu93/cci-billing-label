@@ -4,6 +4,7 @@ from datetime import date
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
     QPushButton, QComboBox, QLabel, QHeaderView, QMessageBox, QLineEdit,
+    QInputDialog,
 )
 from PyQt6.QtCore import Qt, QTimer
 from app.database.connection import get_session
@@ -11,9 +12,12 @@ from app.services.project_service import (
     get_projects, get_project_by_id, get_member_emails
 )
 from app.services.issuance_service import (
-    get_issuance, get_issuance_with_lines, search_reissuable_issuances
+    get_issuance, get_issuance_with_lines, search_reissuable_issuances,
+    void_receipts, VOID_STATUS,
 )
 from app.services.category_service import get_active_categories, get_category_names
+from app.ui.staff_auth import may_void, VOID_DENIED
+from app.utils import current_user
 
 COL_CHK  = 0
 COL_NUM  = 1
@@ -38,10 +42,20 @@ class ReissueWidget(QWidget):
         self._all_projects: list = []
         self._build()
         self._load_filter_data()
+        self._refresh_permissions()
 
     def showEvent(self, event):
         super().showEvent(event)
         self._load_filter_data()
+        self._refresh_permissions()
+
+    def _refresh_permissions(self):
+        """権限の無い操作はボタンを押せなくする。"""
+        void = may_void()
+        self._btn_void.setEnabled(void)
+        self._btn_void.setToolTip(
+            "単発発行の領収書を取り消し、入金の記録を削除します（事前発行の余り・書き損じ用）"
+            if void else VOID_DENIED)
 
     def _build(self):
         layout = QVBoxLayout(self)
@@ -121,6 +135,10 @@ class ReissueWidget(QWidget):
         self._btn_reissue.setStyleSheet(_blue_ss)
         self._btn_reissue.clicked.connect(self._reissue)
         search_row.addWidget(self._btn_reissue)
+        self._btn_void = QPushButton("取消")
+        self._btn_void.setFixedHeight(36)
+        self._btn_void.clicked.connect(self._void)
+        search_row.addWidget(self._btn_void)
         self._btn_trace = QPushButton("配信状況を更新")
         self._btn_trace.setFixedHeight(36)
         self._btn_trace.clicked.connect(self._refresh_delivery_status)
@@ -279,6 +297,8 @@ class ReissueWidget(QWidget):
                 item.setData(Qt.ItemDataRole.UserRole + 1, proj.project_type)
                 item.setData(Qt.ItemDataRole.UserRole + 2, iss.status)
                 item.setData(Qt.ItemDataRole.UserRole + 3, iss.doc_type)
+                if iss.status == VOID_STATUS:
+                    item.setForeground(Qt.GlobalColor.gray)
                 self._table.setItem(r, col, item)
 
         self._table.setSortingEnabled(True)
@@ -371,6 +391,63 @@ class ReissueWidget(QWidget):
                 ids.append(item.data(Qt.ItemDataRole.UserRole))
         return ids
 
+    def _target_ids(self) -> list[int]:
+        """チェックした行。チェックが無ければ選択中の行。"""
+        ids = self._checked_ids()
+        row = self._table.currentRow()
+        if not ids and row >= 0 and not self._table.isRowHidden(row):
+            item = self._table.item(row, COL_CHK)
+            ids = [item.data(Qt.ItemDataRole.UserRole)]
+        return ids
+
+    # ── 取消 ─────────────────────────────────────────────────────────
+
+    def _void(self):
+        if not may_void():
+            QMessageBox.warning(self, "取消できません", VOID_DENIED)
+            return
+        ids = self._target_ids()
+        if not ids:
+            QMessageBox.information(
+                self, "未選択", "取り消す行にチェックを入れるか、行を選択してください。")
+            return
+
+        session = get_session()
+        try:
+            targets = [get_issuance(session, i) for i in ids]
+            numbers = [t.doc_number for t in targets if t]
+            total = sum(int(t.amount) for t in targets if t)
+        finally:
+            session.close()
+        shown = "、".join(numbers[:10])
+        if len(numbers) > 10:
+            shown += f" ほか{len(numbers) - 10}件"
+        reason, ok = QInputDialog.getMultiLineText(
+            self, "取消の確認",
+            f"次の{len(numbers)}件（合計 ¥{total:,}）を取り消します。\n{shown}\n\n"
+            "入金の記録は削除されます。取消は元に戻せません。\n"
+            "取り消す場合は、理由を入力して「OK」を押してください（必須）。")
+        if not ok:
+            return
+        reason = " ".join(reason.split())
+        if not reason:
+            QMessageBox.warning(self, "取消できません",
+                                "取消の理由を入力してください。")
+            return
+
+        session = get_session()
+        try:
+            voided = void_receipts(
+                session, ids, reason, staff_id=current_user.get_id(),
+                staff_name=current_user.get_name())
+        except Exception as e:
+            QMessageBox.warning(self, "取消できません", str(e))
+            return
+        finally:
+            session.close()
+        self._load()
+        QMessageBox.information(self, "取消完了", f"{len(voided)}件を取り消しました。")
+
     # ── 内容修正 ─────────────────────────────────────────────────────
 
     def _edit_issuance(self):
@@ -401,16 +478,12 @@ class ReissueWidget(QWidget):
     # ── 再発行 ───────────────────────────────────────────────────────
 
     def _reissue(self):
-        ids = self._checked_ids()
+        ids = self._target_ids()
         if not ids:
-            row = self._table.currentRow()
-            if row < 0:
-                QMessageBox.information(
-                    self, "未選択",
-                    "再発行する行にチェックを入れるか、行を選択してください。")
-                return
-            item = self._table.item(row, COL_CHK)
-            ids = [item.data(Qt.ItemDataRole.UserRole)]
+            QMessageBox.information(
+                self, "未選択",
+                "再発行する行にチェックを入れるか、行を選択してください。")
+            return
 
         delivery = self._delivery_combo.currentText()
         for iss_id in ids:
@@ -425,6 +498,11 @@ class ReissueWidget(QWidget):
             iss = get_issuance_with_lines(session, iss_id)
             if not iss:
                 QMessageBox.critical(self, "エラー", "発行データが見つかりません。")
+                return "error"
+            if iss.status == VOID_STATUS:
+                QMessageBox.warning(
+                    self, "再発行できません",
+                    f"{iss.doc_number} は取消済みのため再発行できません。")
                 return "error"
 
             from app.utils.pdf_helpers import generate_and_open
