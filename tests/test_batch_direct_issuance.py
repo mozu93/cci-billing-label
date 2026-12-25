@@ -38,24 +38,36 @@ def test_each_receipt_has_lines_and_payment(db_session):
     assert db_session.query(Payment).count() == 5
 
 
-def test_hundred_receipts_use_few_queries(db_session):
+def test_hundred_receipts_use_few_statements(db_session):
+    """INSERTも含めて、DBへ送る文の数が件数に比例しない（PostgreSQLの往復を減らす）。"""
     count = {"n": 0}
 
     @event.listens_for(db_session.get_bind(), "before_cursor_execute")
-    def _count(conn, cur, statement, *a, **k):
-        # INSERT の回数はDBドライバで変わる（PostgreSQLはまとめて送れる）。
-        # 件数に比例しがちな読み直し（SELECT）だけを数える。
-        if statement.lstrip().upper().startswith("SELECT"):
-            count["n"] += 1
+    def _count(*a, **k):
+        count["n"] += 1
 
     batch = _issue(db_session, 100)
     assert len(batch) == 100
-    # 1件ずつ処理していた頃は件数に比例して数百回。一定数に収まることを確かめる
-    assert count["n"] < 10
+    # 1件ずつの頃は約800回。100枚×(発行・明細・入金)が数回のINSERTに収まる
+    assert count["n"] < 20
     before = count["n"]
     for i in batch:          # PDF作成が触る属性で、追加の問い合わせが出ない
         _ = (i.doc_number, i.amount, [l.item_name for l in i.lines])
     assert count["n"] == before
+
+
+def test_bulk_insert_fills_python_side_defaults(db_session):
+    batch = _issue(db_session, 3)
+    assert all(i.created_at is not None and i.updated_at is not None for i in batch)
+    assert all(i.recipient_organization == "" for i in batch)
+    payments = db_session.query(Payment).all()
+    assert len(payments) == 3 and all(p.created_at is not None for p in payments)
+
+
+def test_more_rows_than_one_insert_chunk(db_session):
+    batch = _issue(db_session, 450)
+    assert [i.doc_number for i in batch][-1] == "RCP-202612-0450"
+    assert db_session.query(Payment).count() == 450
 
 
 def test_failure_rolls_back_numbers_and_rows(db_session, monkeypatch):

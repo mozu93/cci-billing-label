@@ -1,6 +1,6 @@
 # app/services/issuance_service.py
 from datetime import datetime, date
-from sqlalchemy import text
+from sqlalchemy import insert, text
 from sqlalchemy.orm import Session, selectinload
 from app.database.models import (
     Issuance, IssuanceLine, Payment, ProjectTemplate, ProjectMember, Project
@@ -12,6 +12,15 @@ from app.database.models import (
 # 番号は全端末で共有するDBで付けるため、切り替え前に全端末の更新が必要
 # （古い版の端末は切り替え後も旧形式で番号を出してしまう）。
 FISCAL_NUMBERING_FROM = 2027
+
+# 1つのINSERT文に載せる最大行数。DBドライバのパラメータ数の上限
+# （PostgreSQLは65535）を、列数の多い表でも超えないように抑える。
+_BULK_INSERT_ROWS = 200
+
+
+def _chunks(rows: list, size: int):
+    for i in range(0, len(rows), size):
+        yield rows[i:i + size]
 
 
 def get_next_doc_number(session: Session, doc_type: str,
@@ -362,61 +371,67 @@ def create_direct_issuances(session: Session, lines_data: list[dict],
     # 領収書は入金済みの証憑なので、発行と同時に入金を記録し「支払済み」にする。
     # 請求書はその場では未入金なので「発行済み」のまま。
     is_receipt = doc_type == "receipt"
-    issuances: list[Issuance] = []
-    for doc_number in doc_numbers:
-        issuance = Issuance(
-            project_id=sys_proj.id,
-            project_member_id=None,
-            member_number=member_number,
-            recipient_organization=recipient_organization,
-            recipient_kana=recipient_kana,
-            recipient_department=recipient_department,
-            recipient_name=recipient_name,
-            recipient_name_kana=recipient_name_kana,
-            recipient_phone=recipient_phone,
-            recipient_email=recipient_email,
-            doc_type=doc_type,
-            doc_number=doc_number,
-            status="支払済み" if is_receipt else "発行済み",
+    # 1件ずつORMオブジェクトを作って送ると、PostgreSQLのドライバ（pg8000）は
+    # 行ごとにDBへ往復する。複数行を1つのINSERT文にまとめて、往復を減らす。
+    issuance_rows = [dict(
+        project_id=sys_proj.id,
+        project_member_id=None,
+        member_number=member_number,
+        recipient_organization=recipient_organization,
+        recipient_kana=recipient_kana,
+        recipient_department=recipient_department,
+        recipient_name=recipient_name,
+        recipient_name_kana=recipient_name_kana,
+        recipient_phone=recipient_phone,
+        recipient_email=recipient_email,
+        doc_type=doc_type,
+        doc_number=doc_number,
+        status="支払済み" if is_receipt else "発行済み",
+        amount=total,
+        issued_at=issued_at,
+        due_date=due_date,
+        staff_id=staff_id,
+        staff_name=staff_name,
+        delivery_method=delivery_method,
+        company_settings_id=company_settings_id,
+        bank_account_id=bank_account_id,
+        seal_image_id=seal_image_id,
+        show_recipient_person=show_recipient_person,
+        recipient_honorific=recipient_honorific,
+    ) for doc_number in doc_numbers]
+    id_by_number: dict[str, int] = {}
+    for chunk in _chunks(issuance_rows, _BULK_INSERT_ROWS):
+        result = session.execute(
+            insert(Issuance).values(chunk)
+            .returning(Issuance.id, Issuance.doc_number))
+        id_by_number.update({num: iid for iid, num in result})
+    ids = [id_by_number[n] for n in doc_numbers]
+
+    line_rows = [dict(
+        issuance_id=iid,
+        item_template_id=ld.get("item_template_id"),
+        item_name=ld["item_name"],
+        quantity=ld["quantity"],
+        unit=ld["unit"],
+        unit_price=ld["unit_price"],
+        tax_rate=ld["tax_rate"],
+        line_total=int(ld["unit_price"]) * int(ld["quantity"]),
+    ) for iid in ids for ld in lines_data]
+    for chunk in _chunks(line_rows, _BULK_INSERT_ROWS):
+        session.execute(insert(IssuanceLine).values(chunk))
+    if is_receipt:
+        payment_rows = [dict(
+            issuance_id=iid,
+            payment_date=issued_at.date(),
             amount=total,
-            issued_at=issued_at,
-            due_date=due_date,
+            payment_method="現金",
             staff_id=staff_id,
             staff_name=staff_name,
-            delivery_method=delivery_method,
-            company_settings_id=company_settings_id,
-            bank_account_id=bank_account_id,
-            seal_image_id=seal_image_id,
-            show_recipient_person=show_recipient_person,
-            recipient_honorific=recipient_honorific,
-        )
-        for ld in lines_data:
-            issuance.lines.append(IssuanceLine(
-                item_template_id=ld.get("item_template_id"),
-                item_name=ld["item_name"],
-                quantity=ld["quantity"],
-                unit=ld["unit"],
-                unit_price=ld["unit_price"],
-                tax_rate=ld["tax_rate"],
-                line_total=int(ld["unit_price"]) * int(ld["quantity"]),
-            ))
-        session.add(issuance)
-        issuances.append(issuance)
-    session.flush()  # 全件の id をまとめて確定する
-    ids = [i.id for i in issuances]  # commit 後は期限切れで、触ると1件ずつ読み直す
-    if is_receipt:
-        for issuance in issuances:
-            session.add(Payment(
-                issuance_id=issuance.id,
-                payment_date=issued_at.date(),
-                amount=total,
-                payment_method="現金",
-                staff_id=staff_id,
-                staff_name=staff_name,
-            ))
+        ) for iid in ids]
+        for chunk in _chunks(payment_rows, _BULK_INSERT_ROWS):
+            session.execute(insert(Payment).values(chunk))
     session.commit()
-    # commit で全属性が期限切れになるため、読み直しを1回のクエリにまとめる
-    # （1件ずつだと、PDF作成で属性に触るたびにDBへ問い合わせてしまう）
+    # PDF作成が使うので、明細ごと1回のクエリで読み込む
     loaded = {i.id: i for i in
               session.query(Issuance)
               .options(selectinload(Issuance.lines))
