@@ -107,10 +107,11 @@ def generate_receipt_pdf(issuance, company, output_path: str,
 
 
 def generate_receipt_originals_pdf(issuances: list, company, output_path: str,
-                                   seal_image=None) -> str:
+                                   seal_image=None, on_progress=None) -> str:
     """控え不要のとき、原本だけをA5用紙に2件（上下）ずつ詰めて印刷する。
 
-    件数が奇数の場合、最後のページは下段を空けたまま出力する。"""
+    件数が奇数の場合、最後のページは下段を空けたまま出力する。
+    on_progress は、描いた枚数を受け取る呼び出し（進捗表示用）。"""
     register_fonts()
     parent = os.path.dirname(os.path.abspath(output_path))
     os.makedirs(parent, exist_ok=True)
@@ -137,18 +138,22 @@ def generate_receipt_originals_pdf(issuances: list, company, output_path: str,
                       margin, margin, draw_w, draw_h, is_copy=False)
         if page_idx < n_pages - 1:
             c.showPage()
+        if on_progress:
+            on_progress(min(page_idx * 2 + 2, len(issuances)))
 
     c.save()
     return output_path
 
 
 def generate_receipts_a4_pdf(issuances: list, company, output_path: str,
-                             seal_image=None, include_copy: bool = False) -> str:
+                             seal_image=None, include_copy: bool = False,
+                             on_progress=None) -> str:
     """領収書をA4横に4面（2列×2段）ずつ並べた1つのPDFにする（簡易インボイス用）。
 
     1面は約148×105mm（A6横）。include_copy=False は4面とも別番号の原本
     （左→右、上→下の番号順）。True は列ごとに「原本（上）＋控え（下）」を並べ、
     1ページに別番号2枚を載せる。
+    on_progress は、描いた枚数（番号の数）を受け取る呼び出し（進捗表示用）。
     """
     from reportlab.lib.pagesizes import A4, landscape
     register_fonts()
@@ -181,6 +186,9 @@ def generate_receipts_a4_pdf(issuances: list, company, output_path: str,
                       draw_w, draw_h, is_copy=is_copy)
         # A4に4面のときは切り取り線（破線）を印刷しない
         c.showPage()
+        if on_progress:
+            drawn = items[:start + 4]
+            on_progress(len({id(i) for i, _ in drawn}))
     c.save()
     return output_path
 

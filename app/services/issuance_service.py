@@ -1,7 +1,7 @@
 # app/services/issuance_service.py
 from datetime import datetime, date
 from sqlalchemy import text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from app.database.models import (
     Issuance, IssuanceLine, Payment, ProjectTemplate, ProjectMember, Project
 )
@@ -22,8 +22,20 @@ def get_next_doc_number(session: Session, doc_type: str,
     2027年4月以降は年度単位の通し番号（例：INV-2027-0001）、それより前は
     年月単位の連番（例：INV-202703-0001）。採番表の year_month には、
     前者は年度（"2027"）、後者は年月（"202703"）を入れるので重ならない。"""
+    return get_next_doc_numbers(session, doc_type, fiscal_year, month, 1)[0]
+
+
+def get_next_doc_numbers(session: Session, doc_type: str,
+                          fiscal_year: int, month: int,
+                          count: int) -> list[str]:
+    """連続する count 件の文書番号を、1回のUPSERTでまとめて予約する。
+
+    1件ずつ予約するとDBとの往復が件数ぶん増える（共有DBでは遅い）ため、
+    番号の範囲を一度に確保する。番号の付け方は get_next_doc_number と同じ。"""
     if doc_type not in ("invoice", "receipt"):
         raise ValueError("文書種別が不正です。")
+    if count < 1:
+        raise ValueError("件数は1以上にしてください。")
     prefix = "INV" if doc_type == "invoice" else "RCP"
     fy = fiscal_year_of(date(fiscal_year, month, 1))
     if fy >= FISCAL_NUMBERING_FROM:
@@ -39,25 +51,27 @@ def get_next_doc_number(session: Session, doc_type: str,
         int(last.doc_number.split("-")[-1]) + 1
         if last else 1
     )
-    seq = session.execute(
+    last_seq = session.execute(
         text(
             "INSERT INTO document_sequences "
             "(doc_type, year_month, last_value) "
-            "VALUES (:doc_type, :year_month, :initial) "
+            "VALUES (:doc_type, :year_month, :initial + :count - 1) "
             "ON CONFLICT (doc_type, year_month) DO UPDATE SET "
             "last_value = CASE "
-            "WHEN document_sequences.last_value + 1 < excluded.last_value "
-            "THEN excluded.last_value "
-            "ELSE document_sequences.last_value + 1 END "
+            "WHEN document_sequences.last_value + 1 < :initial "
+            "THEN :initial + :count - 1 "
+            "ELSE document_sequences.last_value + :count END "
             "RETURNING last_value"
         ),
         {
             "doc_type": doc_type,
             "year_month": ym,
             "initial": initial,
+            "count": count,
         },
     ).scalar_one()
-    return f"{prefix}-{ym}-{seq:04d}"
+    first_seq = last_seq - count + 1
+    return [f"{prefix}-{ym}-{n:04d}" for n in range(first_seq, last_seq + 1)]
 
 
 def _build_lines_from_project(session: Session, project_id: int,
@@ -303,7 +317,7 @@ def record_payment(session: Session, issuance_id: int,
     session.commit()
 
 
-def create_direct_issuance(session: Session, lines_data: list[dict],
+def create_direct_issuances(session: Session, lines_data: list[dict],
                             recipient_organization: str, recipient_name: str,
                             doc_type: str, fiscal_year: int, month: int,
                             staff_id: int | None = None, staff_name: str = "",
@@ -321,8 +335,14 @@ def create_direct_issuance(session: Session, lines_data: list[dict],
                             show_recipient_person: bool = True,
                             due_date=None,
                             recipient_honorific: str = "",
-                            issued_on: date | None = None) -> Issuance:
-    """issued_on: 発行日（領収書の日付・入金日）。未指定なら今日。"""
+                            issued_on: date | None = None,
+                            count: int = 1) -> list[Issuance]:
+    """同じ内容の文書を count 件、連番で1回のトランザクションにまとめて発行する。
+
+    共有DBでは1件ごとにcommitすると往復が件数ぶん増えて遅いため、番号予約・
+    明細・入金をまとめて書き込み、最後に1回だけcommitする。途中で失敗したら
+    全件が取り消され、番号も戻る（欠番にならない）。
+    issued_on: 発行日（領収書の日付・入金日）。未指定なら今日。"""
     from app.database.models import Project
     sys_proj = (session.query(Project)
                 .filter_by(name=project_name, project_type="counter")
@@ -335,64 +355,80 @@ def create_direct_issuance(session: Session, lines_data: list[dict],
         session.add(sys_proj)
         session.flush()
 
-    doc_number = get_next_doc_number(session, doc_type, fiscal_year, month)
+    doc_numbers = get_next_doc_numbers(session, doc_type, fiscal_year, month, count)
     total = sum(int(l["unit_price"]) * int(l["quantity"]) for l in lines_data)
     now = datetime.now()
     issued_at = datetime.combine(issued_on, now.time()) if issued_on else now
     # 領収書は入金済みの証憑なので、発行と同時に入金を記録し「支払済み」にする。
     # 請求書はその場では未入金なので「発行済み」のまま。
     is_receipt = doc_type == "receipt"
-    issuance = Issuance(
-        project_id=sys_proj.id,
-        project_member_id=None,
-        member_number=member_number,
-        recipient_organization=recipient_organization,
-        recipient_kana=recipient_kana,
-        recipient_department=recipient_department,
-        recipient_name=recipient_name,
-        recipient_name_kana=recipient_name_kana,
-        recipient_phone=recipient_phone,
-        recipient_email=recipient_email,
-        doc_type=doc_type,
-        doc_number=doc_number,
-        status="支払済み" if is_receipt else "発行済み",
-        amount=total,
-        issued_at=issued_at,
-        due_date=due_date,
-        staff_id=staff_id,
-        staff_name=staff_name,
-        delivery_method=delivery_method,
-        company_settings_id=company_settings_id,
-        bank_account_id=bank_account_id,
-        seal_image_id=seal_image_id,
-        show_recipient_person=show_recipient_person,
-        recipient_honorific=recipient_honorific,
-    )
-    session.add(issuance)
-    session.flush()
-    for ld in lines_data:
-        session.add(IssuanceLine(
-            issuance_id=issuance.id,
-            item_template_id=ld.get("item_template_id"),
-            item_name=ld["item_name"],
-            quantity=ld["quantity"],
-            unit=ld["unit"],
-            unit_price=ld["unit_price"],
-            tax_rate=ld["tax_rate"],
-            line_total=int(ld["unit_price"]) * int(ld["quantity"]),
-        ))
-    if is_receipt:
-        session.add(Payment(
-            issuance_id=issuance.id,
-            payment_date=issued_at.date(),
+    issuances: list[Issuance] = []
+    for doc_number in doc_numbers:
+        issuance = Issuance(
+            project_id=sys_proj.id,
+            project_member_id=None,
+            member_number=member_number,
+            recipient_organization=recipient_organization,
+            recipient_kana=recipient_kana,
+            recipient_department=recipient_department,
+            recipient_name=recipient_name,
+            recipient_name_kana=recipient_name_kana,
+            recipient_phone=recipient_phone,
+            recipient_email=recipient_email,
+            doc_type=doc_type,
+            doc_number=doc_number,
+            status="支払済み" if is_receipt else "発行済み",
             amount=total,
-            payment_method="現金",
+            issued_at=issued_at,
+            due_date=due_date,
             staff_id=staff_id,
             staff_name=staff_name,
-        ))
+            delivery_method=delivery_method,
+            company_settings_id=company_settings_id,
+            bank_account_id=bank_account_id,
+            seal_image_id=seal_image_id,
+            show_recipient_person=show_recipient_person,
+            recipient_honorific=recipient_honorific,
+        )
+        for ld in lines_data:
+            issuance.lines.append(IssuanceLine(
+                item_template_id=ld.get("item_template_id"),
+                item_name=ld["item_name"],
+                quantity=ld["quantity"],
+                unit=ld["unit"],
+                unit_price=ld["unit_price"],
+                tax_rate=ld["tax_rate"],
+                line_total=int(ld["unit_price"]) * int(ld["quantity"]),
+            ))
+        session.add(issuance)
+        issuances.append(issuance)
+    session.flush()  # 全件の id をまとめて確定する
+    ids = [i.id for i in issuances]  # commit 後は期限切れで、触ると1件ずつ読み直す
+    if is_receipt:
+        for issuance in issuances:
+            session.add(Payment(
+                issuance_id=issuance.id,
+                payment_date=issued_at.date(),
+                amount=total,
+                payment_method="現金",
+                staff_id=staff_id,
+                staff_name=staff_name,
+            ))
     session.commit()
-    session.refresh(issuance)
-    return issuance
+    # commit で全属性が期限切れになるため、読み直しを1回のクエリにまとめる
+    # （1件ずつだと、PDF作成で属性に触るたびにDBへ問い合わせてしまう）
+    loaded = {i.id: i for i in
+              session.query(Issuance)
+              .options(selectinload(Issuance.lines))
+              .filter(Issuance.id.in_(ids)).all()}
+    return [loaded[i] for i in ids]
+
+
+def create_direct_issuance(session: Session, lines_data: list[dict],
+                            *args, **kwargs) -> Issuance:
+    """1件だけ発行する。引数は create_direct_issuances と同じ。"""
+    return create_direct_issuances(
+        session, lines_data, *args, count=1, **kwargs)[0]
 
 
 def switch_to_print(session: Session, issuance: Issuance) -> None:

@@ -518,8 +518,10 @@ def test_simplified_invoice_without_copy_packs_two_originals_per_sheet(
     s.close()
 
     calls = []
-    def _fake_generate(issuances, company, path, seal_image=None):
+    def _fake_generate(issuances, company, path, seal_image=None, on_progress=None):
         calls.append(([i.id for i in issuances], path))
+        if on_progress:
+            on_progress(len(issuances))
         return path
     monkeypatch.setattr(receipt_pdf_mod, "generate_receipt_originals_pdf", _fake_generate)
     opened = []

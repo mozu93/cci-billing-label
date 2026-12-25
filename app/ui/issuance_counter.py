@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QGroupBox,
     QLineEdit, QSpinBox, QComboBox, QLabel, QPushButton,
     QMessageBox, QFrame, QScrollArea, QStyleFactory, QDialog,
-    QCheckBox, QDateEdit, QCompleter, QInputDialog,
+    QCheckBox, QDateEdit, QCompleter, QInputDialog, QProgressDialog, QApplication,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QDate, QTimer, QThread, QStringListModel
 from PyQt6.QtGui import QIntValidator
@@ -19,7 +19,8 @@ from app.services.company_service import (
 )
 from app.services.item_template_service import get_all_active_templates
 from app.services.issuance_service import (
-    create_direct_issuance, update_direct_issuance, get_issuance_with_lines
+    create_direct_issuance, create_direct_issuances, update_direct_issuance,
+    get_issuance_with_lines
 )
 from app.services.project_service import get_project_by_id
 from app.ui.item_template_management import TAX_RATE_OPTIONS
@@ -1511,7 +1512,7 @@ class IssuanceCounterWidget(QWidget):
         }
         _save_cfg(_cfg)
 
-        from app.services.operation_log_service import add_log as _add_log
+        from app.services.operation_log_service import add_logs as _add_logs
         from app.services.print_service import open_pdf
         from app.utils import pdf_helpers
 
@@ -1519,42 +1520,66 @@ class IssuanceCounterWidget(QWidget):
         if ticket is None:
             return
         session = get_session()
+        # commit のたびに属性が期限切れになると、PDF作成で1枚ごとにDBへ読みに行く
+        # （共有DBでは往復ぶん遅い）。この発行の間だけ期限切れにしない。
+        session.expire_on_commit = False
         issuances: list = []
         issued_numbers: list[str] = []
         paths: list[str] = []
         merged_path: str | None = None
+        issued_ok = False
+        # 100枚ほどだと数十秒かかることがあるため、固まって見えないよう進捗を出す
+        progress = QProgressDialog("発行の準備中…", None, 0, count + 2, self)
+        progress.setWindowTitle("発行中")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setCancelButton(None)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.show()
+        QApplication.processEvents()
         try:
             today = date.today()
             project_name = self._derive_project_name()
-            for _ in range(count):
-                iss = create_direct_issuance(
-                    session,
-                    lines_data             = lines_data,
-                    recipient_organization = org,
-                    recipient_name         = rep,
-                    doc_type               = "receipt",
-                    fiscal_year            = today.year,
-                    month                  = today.month,
-                    staff_id               = current_user.get_id(),
-                    staff_name             = current_user.get_name(),
-                    delivery_method        = "印刷",
-                    project_name           = project_name,
-                    member_number          = member_no,
-                    recipient_kana         = kana,
-                    recipient_department   = dept,
-                    recipient_name_kana    = rep_kana,
-                    recipient_phone        = phone,
-                    recipient_email        = email,
-                    company_settings_id   = issuer_company_id,
-                    seal_image_id         = seal_image_id,
-                    recipient_honorific   = honorific,
-                    issued_on             = issued_on,
-                )
-                issuances.append(iss)
-                issued_numbers.append(iss.doc_number)
-                _add_log(session, "発行", "issuance", iss.id,
-                         f"領収書 {iss.doc_number} 宛先："
-                         f"{iss.recipient_organization or '（簡易インボイス）'}")
+            progress.setLabelText(f"発行番号を登録中…（{count}枚）")
+            QApplication.processEvents()
+            issuances = create_direct_issuances(
+                session,
+                lines_data             = lines_data,
+                recipient_organization = org,
+                recipient_name         = rep,
+                doc_type               = "receipt",
+                fiscal_year            = today.year,
+                month                  = today.month,
+                staff_id               = current_user.get_id(),
+                staff_name             = current_user.get_name(),
+                delivery_method        = "印刷",
+                project_name           = project_name,
+                member_number          = member_no,
+                recipient_kana         = kana,
+                recipient_department   = dept,
+                recipient_name_kana    = rep_kana,
+                recipient_phone        = phone,
+                recipient_email        = email,
+                company_settings_id   = issuer_company_id,
+                seal_image_id         = seal_image_id,
+                recipient_honorific   = honorific,
+                issued_on             = issued_on,
+                count                 = count,
+            )
+            issued_numbers = [i.doc_number for i in issuances]
+            _add_logs(session, "発行", "issuance",
+                      [(i.id, f"領収書 {i.doc_number} 宛先："
+                              f"{i.recipient_organization or '（簡易インボイス）'}")
+                       for i in issuances])
+            progress.setValue(1)
+            progress.setLabelText(f"PDFを作成中…（0 / {count}枚）")
+            QApplication.processEvents()
+
+            def _pdf_progress(done: int) -> None:
+                progress.setValue(1 + done)
+                progress.setLabelText(f"PDFを作成中…（{done} / {count}枚）")
+                QApplication.processEvents()
 
             if use_a4:
                 # A4横に4面（控えありは原本＋控えを2組）で、全枚を1つのPDFにまとめる
@@ -1563,6 +1588,7 @@ class IssuanceCounterWidget(QWidget):
                 company, _bank, seal = pdf_helpers.get_issuer_for_project(
                     session, project, issuance=issuances[0])
                 if not company:
+                    progress.close()
                     QMessageBox.warning(
                         self, "発行不可",
                         "自社情報（会社設定）が未登録のため発行できません。\n"
@@ -1572,23 +1598,27 @@ class IssuanceCounterWidget(QWidget):
                 merged_path = pdf_helpers.available_pdf_path(
                     pdf_helpers.get_pdf_output_dir(), filename)
                 generate_receipts_a4_pdf(issuances, company, merged_path,
-                                         seal_image=seal, include_copy=include_copy)
+                                         seal_image=seal, include_copy=include_copy,
+                                         on_progress=_pdf_progress)
                 for iss in issuances:
                     iss.pdf_path = merged_path
                 session.commit()
             elif include_copy or len(issuances) == 1:
-                for iss in issuances:
+                project = get_project_by_id(session, issuances[0].project_id)
+                for n, iss in enumerate(issuances, 1):
                     path = pdf_helpers.generate_and_open(
                         iss, session, open_file=False,
                         receipt_include_copy=include_copy,
-                        project=get_project_by_id(session, iss.project_id))
+                        project=project)
                     if not path:
+                        progress.close()
                         QMessageBox.warning(
                             self, "発行不可",
                             "自社情報（会社設定）が未登録のため発行できません。\n"
                             "設定 → 会社情報 から登録してください。")
                         return
                     paths.append(path)
+                    _pdf_progress(n)
             else:
                 # 控え不要・複数枚：原本のみを2件（上下）ずつA5にまとめて印刷する
                 from app.services.pdf.receipt_pdf import generate_receipt_originals_pdf
@@ -1596,6 +1626,7 @@ class IssuanceCounterWidget(QWidget):
                 company, _bank, seal = pdf_helpers.get_issuer_for_project(
                     session, project, issuance=issuances[0])
                 if not company:
+                    progress.close()
                     QMessageBox.warning(
                         self, "発行不可",
                         "自社情報（会社設定）が未登録のため発行できません。\n"
@@ -1605,23 +1636,34 @@ class IssuanceCounterWidget(QWidget):
                 merged_path = pdf_helpers.available_pdf_path(
                     pdf_helpers.get_pdf_output_dir(), filename)
                 generate_receipt_originals_pdf(
-                    issuances, company, merged_path, seal_image=seal)
+                    issuances, company, merged_path, seal_image=seal,
+                    on_progress=_pdf_progress)
                 for iss in issuances:
                     iss.pdf_path = merged_path
                 session.commit()
         except Exception as e:
+            progress.close()
             QMessageBox.critical(self, "発行エラー", str(e))
             return
         finally:
             session.close()
             ticket.finish(issued_numbers)
+            if not issued_ok:
+                progress.close()
 
-        if merged_path:
-            open_pdf(merged_path)
-        elif len(paths) == 1:
-            open_pdf(paths[0])
-        else:
-            pdf_helpers.merge_and_open(paths, "簡易インボイス")
+        issued_ok = True
+        progress.setLabelText("PDFを開いています…")
+        progress.setValue(count + 1)
+        QApplication.processEvents()
+        try:
+            if merged_path:
+                open_pdf(merged_path)
+            elif len(paths) == 1:
+                open_pdf(paths[0])
+            else:
+                pdf_helpers.merge_and_open(paths, "簡易インボイス")
+        finally:
+            progress.close()
 
         if len(issued_numbers) == 1:
             self._issued_label.setText(f"{issued_numbers[0]} を発行しました")
