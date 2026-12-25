@@ -27,14 +27,31 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt pyinstaller
 
-      # ビルド環境にメイリオが無いとPDFの作成が失敗するため、日本語フォントを追加する
+      # ビルド環境にメイリオが無いとPDFの作成が失敗するため、日本語フォントを追加する。
+      # Windowsの機能として入れると約13分かかるので、font-cache.yml が保存した
+      # フォントのコピーがあれば、それを使う（無ければ従来どおり機能として入れる）。
+      - name: Restore Japanese fonts cache
+        id: fontcache
+        uses: actions/cache/restore@v4
+        with:
+          path: fonts-cache
+          key: meiryo-fonts-v1
+
       - name: Install Japanese fonts
         shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.fontcache.outputs.cache-hit }}
         run: |
+          $names = "meiryo.ttc", "meiryob.ttc"
+          if ($env:CACHE_HIT -eq 'true') {
+            foreach ($f in $names) {
+              Copy-Item "fonts-cache\$f" "C:\Windows\Fonts\$f" -Force
+            }
+          }
           if (-not (Test-Path "C:\Windows\Fonts\meiryo.ttc")) {
             Add-WindowsCapability -Online -Name "Language.Fonts.Jpan~~~und-JPAN~0.0.1.0"
           }
-          foreach ($f in "meiryo.ttc", "meiryob.ttc") {
+          foreach ($f in $names) {
             if (-not (Test-Path "C:\Windows\Fonts\$f")) { throw "Font not found: $f" }
           }
 

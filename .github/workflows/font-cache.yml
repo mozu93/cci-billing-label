@@ -1,0 +1,45 @@
+name: Font Cache
+
+# release.yml が使う日本語フォント（メイリオ）のコピーをキャッシュに保存する。
+# リリースのたびに Windows の機能として入れると約13分かかるため。
+# キャッシュは7日間使われないと消えるので、毎週1回、取り出して延命する。
+# 無い場合（初回・消えた後）だけ、機能として入れて保存する。
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 18 * * 0'  # 毎週日曜 18:00 UTC（月曜 3:00 JST）
+
+permissions:
+  contents: read
+
+jobs:
+  cache-fonts:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Restore Japanese fonts cache
+        id: fontcache
+        uses: actions/cache/restore@v4
+        with:
+          path: fonts-cache
+          key: meiryo-fonts-v1
+
+      - name: Install Japanese fonts
+        if: steps.fontcache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Windows\Fonts\meiryo.ttc")) {
+            Add-WindowsCapability -Online -Name "Language.Fonts.Jpan~~~und-JPAN~0.0.1.0"
+          }
+          New-Item -ItemType Directory -Force fonts-cache | Out-Null
+          foreach ($f in "meiryo.ttc", "meiryob.ttc") {
+            if (-not (Test-Path "C:\Windows\Fonts\$f")) { throw "Font not found: $f" }
+            Copy-Item "C:\Windows\Fonts\$f" "fonts-cache\$f" -Force
+          }
+
+      - name: Save Japanese fonts cache
+        if: steps.fontcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: fonts-cache
+          key: meiryo-fonts-v1
