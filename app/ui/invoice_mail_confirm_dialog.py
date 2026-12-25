@@ -2,8 +2,7 @@
 from pathlib import Path
 import re
 
-from PyQt6.QtCore import QEvent, Qt, QUrl
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
@@ -24,6 +23,8 @@ from PyQt6.QtWidgets import (
     QTextEdit,
     QVBoxLayout,
 )
+
+from app.services.print_service import open_pdf
 
 
 class InvoiceMailConfirmDialog(QDialog):
@@ -332,7 +333,7 @@ class InvoiceMailConfirmDialog(QDialog):
                 self, "PDFプレビュー",
                 "プレビューする請求書PDFが見つかりません。")
             return
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+        if not open_pdf(str(path.resolve())):
             QMessageBox.warning(
                 self, "PDFプレビュー",
                 "請求書PDFを開けませんでした。")

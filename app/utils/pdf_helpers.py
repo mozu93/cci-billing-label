@@ -2,6 +2,7 @@
 import os
 import re
 from datetime import date
+from app.utils.external_open import open_external
 from app.database.models import CompanySettings, BankAccount
 
 
@@ -339,7 +340,7 @@ def merge_and_open(paths: list[str], base_name: str,
         from pypdf import PdfWriter
     except ImportError:
         # 結合ライブラリ未導入: フォルダを開くだけにフォールバック
-        os.startfile(output_dir)
+        open_external(output_dir)
         return None
     from datetime import datetime
     safe = "".join(c for c in base_name if c not in '\\/:*?"<>|')

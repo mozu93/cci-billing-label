@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QTimer
 
+from app.utils.external_open import open_external
 from app.database.connection import get_session
 from app.services.project_service import get_projects, get_project_members
 from app.services.category_service import get_active_categories
@@ -515,6 +516,6 @@ class LabelIssuanceTab(QWidget):
                 entries, output_path, batch_mode, layout_key, font_key,
                 offset_h_mm=offset_h, offset_v_mm=offset_v,
             )
-            os.startfile(output_path)
+            open_external(output_path)
         except Exception as e:
             QMessageBox.critical(self, "エラー", f"PDF生成に失敗しました:\n{e}")

@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QFrame, QGridLayout,
 )
 from PyQt6.QtCore import Qt, QTimer, QDate
+from app.utils.external_open import open_external
 from app.ui.staff_auth import may_issue, ISSUE_DENIED
 from app.ui import approval_flow
 from app.database.connection import get_session
@@ -1440,7 +1441,7 @@ class IssuanceFromProjectWidget(QWidget):
                     errors.append(f"PDF結合に失敗しました：{e}")
             elif len(pdf_paths) > 1 and save_dir:
                 # 個別PDFモード：各社のPDFを確認できるよう保存先を開く。
-                os.startfile(save_dir)
+                open_external(save_dir)
         finally:
             session.close()
         return errors, notify_items

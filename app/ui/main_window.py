@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtGui import QAction, QGuiApplication
 from PyQt6.QtCore import QTimer
+from app.utils.external_open import open_external
 from app.utils.applog import get_logger
 
 _log = get_logger(__name__)
@@ -96,7 +97,6 @@ class MainWindow(QMainWindow):
         help_menu.addAction(act_about)
 
     def _open_manual(self):
-        import os
         import sys
         from pathlib import Path
         if getattr(sys, "frozen", False):
@@ -105,7 +105,7 @@ class MainWindow(QMainWindow):
             base = Path(__file__).parent.parent.parent
         manual = base / "docs" / "manual" / "manual.html"
         if manual.exists():
-            os.startfile(str(manual))
+            open_external(str(manual))
         else:
             QMessageBox.warning(self, "マニュアル", f"マニュアルファイルが見つかりません:\n{manual}")
 

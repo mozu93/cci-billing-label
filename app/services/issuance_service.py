@@ -60,16 +60,20 @@ def get_next_doc_numbers(session: Session, doc_type: str,
         int(last.doc_number.split("-")[-1]) + 1
         if last else 1
     )
+    # pg8000は値を型なしで送るため、値どうしの足し算は型を決められずエラーになる
+    # （PostgreSQLのみ。SQLiteは通る）。整数と明示する。
+    initial_sql = "CAST(:initial AS INTEGER)"
+    count_sql = "CAST(:count AS INTEGER)"
     last_seq = session.execute(
         text(
             "INSERT INTO document_sequences "
             "(doc_type, year_month, last_value) "
-            "VALUES (:doc_type, :year_month, :initial + :count - 1) "
+            f"VALUES (:doc_type, :year_month, {initial_sql} + {count_sql} - 1) "
             "ON CONFLICT (doc_type, year_month) DO UPDATE SET "
             "last_value = CASE "
-            "WHEN document_sequences.last_value + 1 < :initial "
-            "THEN :initial + :count - 1 "
-            "ELSE document_sequences.last_value + :count END "
+            f"WHEN document_sequences.last_value + 1 < {initial_sql} "
+            f"THEN {initial_sql} + {count_sql} - 1 "
+            f"ELSE document_sequences.last_value + {count_sql} END "
             "RETURNING last_value"
         ),
         {

@@ -14,6 +14,8 @@ from typing import Optional
 
 from packaging.version import Version
 
+from app.utils.external_open import clean_dll_search
+
 GITHUB_API_URL = "https://api.github.com/repos/mozu93/cci-billing-label-releases/releases/latest"
 _TIMEOUT = 8
 _RELEASE_PATH_PREFIX = "/mozu93/cci-billing-label-releases/releases/download/"
@@ -145,5 +147,7 @@ def launch_updater(new_exe_path: str, current_exe_path: str):
         f.write("timeout /t 3 /nobreak > nul\r\n")
         f.write(f'start "" "{new_exe_path}"\r\n')
         f.write('del "%~f0"\r\n')
-    subprocess.Popen(["cmd", "/c", bat_path], creationflags=subprocess.CREATE_NO_WINDOW)
+    with clean_dll_search():
+        subprocess.Popen(["cmd", "/c", bat_path],
+                         creationflags=subprocess.CREATE_NO_WINDOW)
     sys.exit(0)
