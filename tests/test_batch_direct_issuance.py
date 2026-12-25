@@ -71,8 +71,6 @@ def test_more_rows_than_one_insert_chunk(db_session):
 
 
 def test_failure_rolls_back_numbers_and_rows(db_session, monkeypatch):
-    import app.services.issuance_service as svc
-
     def boom(*a, **k):
         raise RuntimeError("DB error")
     monkeypatch.setattr(db_session, "commit", boom)
