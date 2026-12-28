@@ -6,12 +6,15 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
     QPushButton, QLabel, QHeaderView, QComboBox, QLineEdit, QMessageBox,
     QSpinBox, QFileDialog, QProgressDialog, QCheckBox, QDateEdit,
-    QFrame, QGridLayout,
+    QFrame, QGridLayout, QPlainTextEdit,
 )
 from PyQt6.QtCore import Qt, QTimer, QDate
 from app.utils.external_open import open_external
 from app.ui.staff_auth import may_issue, ISSUE_DENIED
 from app.ui import approval_flow
+from app.ui.invoice_options_dialog import follow_due_date
+from app.services.operation_log_service import issue_detail_suffix
+from app.services.pdf.invoice_pdf import DEFAULT_NOTE
 from app.database.connection import get_session
 from app.services.project_service import (
     get_projects, get_project_members, get_project_templates,
@@ -102,6 +105,8 @@ class _CheckableTable(QTableWidget):
 class IssuanceFromProjectWidget(QWidget):
     def __init__(self, doc_type: str = "invoice"):
         super().__init__()
+        self._approver_name = ""      # 発行中だけ入る、承認した人の名前
+        self._redate_issued = False   # 発行済みの請求日も変えるか
         self._doc_type = doc_type
         self._templates: list[dict] = []  # [{id, name}, ...]
         self._sort_col: int = -1   # -1 = 登録順（sort_order）
@@ -181,6 +186,11 @@ class IssuanceFromProjectWidget(QWidget):
             self._show_person_chk = QCheckBox("役職名・氏名を印字")
             self._show_person_chk.setChecked(True)
             date_edit = self._due_date
+            self._issued_date = QDateEdit(QDate(today.year, today.month, today.day))
+            self._issued_date.setCalendarPopup(True)
+            self._issued_date.setDisplayFormat("yyyy/MM/dd")
+            self._issued_date_prev = today
+            self._issued_date.dateChanged.connect(self._on_issued_date_changed)
         else:
             today = date.today()
             self._issued_date = QDateEdit(QDate(today.year, today.month, today.day))
@@ -357,6 +367,18 @@ class IssuanceFromProjectWidget(QWidget):
         self._status_label = QLabel("")
         layout.addWidget(self._status_label)
 
+        if self._doc_type == "invoice":
+            notes_row = QHBoxLayout()
+            notes_row.addWidget(QLabel("備考："), 0, Qt.AlignmentFlag.AlignTop)
+            self._notes_prefill = DEFAULT_NOTE
+            self._notes_edit = QPlainTextEdit(DEFAULT_NOTE)
+            self._notes_edit.setTabChangesFocus(True)
+            self._notes_edit.setFixedHeight(48)
+            self._notes_edit.setToolTip(
+                "チェックした請求書の備考欄に印字します。空にすると備考欄を出しません。")
+            notes_row.addWidget(self._notes_edit, 1)
+            layout.addLayout(notes_row)
+
         # ── プレビュー・発行（画面最下部に1行で固定。単発発行とそろえる）──────
         self._btn_preview = QPushButton(f"チェックした{label}をプレビュー")
         self._btn_preview.setFixedHeight(44)
@@ -376,12 +398,11 @@ class IssuanceFromProjectWidget(QWidget):
         self._btn_issue.clicked.connect(self._issue_checked)
         bottom_row = QHBoxLayout()
         bottom_row.setSpacing(8)
-        if self._doc_type == "receipt":
-            self._issued_date.setFixedHeight(32)
-            self._issued_date.setToolTip(
-                "領収書に印字する日付。イベント当日などの先の日付も指定できます。")
-            bottom_row.addWidget(QLabel("発行日："))
-            bottom_row.addWidget(self._issued_date)
+        self._issued_date.setFixedHeight(32)
+        self._issued_date.setToolTip(
+            f"{label}に印字する日付。来所予定日やイベント当日などの先の日付も指定できます。")
+        bottom_row.addWidget(QLabel("請求日：" if self._doc_type == "invoice" else "発行日："))
+        bottom_row.addWidget(self._issued_date)
         bottom_row.addWidget(self._btn_preview)
         bottom_row.addWidget(self._btn_issue, 1)
         layout.addLayout(bottom_row)
@@ -390,6 +411,19 @@ class IssuanceFromProjectWidget(QWidget):
     # ── 発行の設定（要約と折りたたみ） ──────────────────────────────
 
     _WJ = chr(0x2060)   # WORD JOINER（この位置では改行しない）
+
+    def _on_issued_date_changed(self, qdate):
+        new = qdate.toPyDate()
+        follow_due_date(self._due_date, self._issued_date_prev, new)
+        self._issued_date_prev = new
+
+    def _edited_notes(self) -> str | None:
+        """備考欄を書き換えていればその内容。初期表示のままなら None
+        （名簿の備考か定型文を印字する）。"""
+        if self._doc_type != "invoice":
+            return None
+        text = self._notes_edit.toPlainText()
+        return None if text == self._notes_prefill else text
 
     def _toggle_settings_panel(self):
         visible = not self._settings_panel.isVisible()
@@ -612,6 +646,7 @@ class IssuanceFromProjectWidget(QWidget):
     def _on_project_changed(self):
         project_id = self._proj_combo.currentData()
         is_all = project_id is None
+        notes = ""
         if is_all:
             self._templates = []
         else:
@@ -632,11 +667,15 @@ class IssuanceFromProjectWidget(QWidget):
                 ]
                 # その名簿で前回使った支払期日を、プレビューと発行ダイアログの初期値にする
                 proj = get_project_by_id(session, project_id)
+                notes = (proj.notes or "") if proj else ""
                 if self._doc_type == "invoice" and proj and proj.due_date:
                     d = proj.due_date
                     self._due_date.setDate(QDate(d.year, d.month, d.day))
             finally:
                 session.close()
+        if self._doc_type == "invoice":
+            self._notes_prefill = notes or DEFAULT_NOTE
+            self._notes_edit.setPlainText(self._notes_prefill)
         # ボタンは無効にせず、押されたら件名を選ぶよう案内する（_need_project）
         self._guide_label.setVisible(is_all)
         self._refresh_issue_permission()
@@ -1296,12 +1335,13 @@ class IssuanceFromProjectWidget(QWidget):
             issuance.company_settings_id = self._issuer_combo.currentData()
             issuance.bank_account_id = self._bank_combo.currentData()
             issuance.seal_image_id = self._seal_combo.currentData()
+            qd = self._issued_date.date()
+            issuance.issued_at = datetime(qd.year(), qd.month(), qd.day())
             if self._doc_type == "receipt":
-                qd = self._issued_date.date()
-                issuance.issued_at = datetime(qd.year(), qd.month(), qd.day())
                 self._apply_receipt_recipient(
                     issuance, self._show_person_chk.isChecked())
             if self._doc_type == "invoice":
+                issuance.notes = self._edited_notes()
                 issuance.show_recipient_person = self._show_person_chk.isChecked()
                 qd = self._due_date.date()
                 due_date = date(qd.year(), qd.month(), qd.day())
@@ -1398,6 +1438,8 @@ class IssuanceFromProjectWidget(QWidget):
         window_envelope = False
         show_recipient_person = True
         receipt_issued_at = None
+        issued_on = self._issued_date.date().toPyDate()
+        notes = self._edited_notes()
         if doc_type == "invoice":
             qd = self._due_date.date()
             due_date = date(qd.year(), qd.month(), qd.day())
@@ -1484,12 +1526,29 @@ class IssuanceFromProjectWidget(QWidget):
                     if (iss.roster_no or "") != (pm.roster_no or ""):
                         iss.roster_no = pm.roster_no or ""
                     was_issued = iss.status == "発行済み"
+                    changes = []   # 発行済みの請求書を直した内容（操作ログ用）
+                    if doc_type == "invoice":
+                        if not was_issued:
+                            iss.notes = notes
+                        elif notes is not None and notes != iss.notes:
+                            iss.notes = notes
+                            changes.append("備考を変更")
+                        if (was_issued and self._redate_issued and iss.issued_at
+                                and iss.issued_at.date() != issued_on):
+                            changes.append(f"発行日 {iss.issued_at:%Y/%m/%d}"
+                                           f"→{issued_on:%Y/%m/%d}")
+                            iss.issued_at = datetime.combine(
+                                issued_on, iss.issued_at.time())
                     if not was_issued:
+                        issued_at = receipt_issued_at
+                        if doc_type == "invoice" and issued_on != date.today():
+                            issued_at = datetime.combine(
+                                issued_on, datetime.now().time())
                         mark_as_issued(session, issuance_id,
                                        staff_id=current_user.get_id(),
                                        staff_name=current_user.get_name(),
                                        delivery_method=delivery,
-                                       issued_at=receipt_issued_at,
+                                       issued_at=issued_at,
                                        commit=False)
                         iss = get_issuance(session, issuance_id)
                     elif (iss.delivery_method or "") != delivery:
@@ -1520,13 +1579,18 @@ class IssuanceFromProjectWidget(QWidget):
                             raise RuntimeError("発行元情報が設定されていません。")
                         session.commit()
                         pdf_paths.append(path)
-                        if not was_issued:
+                        if not was_issued or changes:
                             from app.services.operation_log_service import add_log
                             _lbl = "請求書" if doc_type == "invoice" else "領収書"
                             add_log(
-                                session, "発行", "issuance", issuance_id,
+                                session, "内容修正" if was_issued else "発行",
+                                "issuance", issuance_id,
                                 f"{_lbl} {iss.doc_number} 宛先："
-                                f"{iss.recipient_organization or iss.recipient_name}",
+                                f"{iss.recipient_organization or iss.recipient_name}"
+                                + "".join(f"　{c}" for c in changes)
+                                + issue_detail_suffix(
+                                    None if was_issued else iss.issued_at.date(),
+                                    self._approver_name),
                             )
                     except Exception as e:
                         # 明細・金額・発行状態をPDF生成前の状態へ戻す。
@@ -1754,12 +1818,18 @@ class IssuanceFromProjectWidget(QWidget):
                     session.close()
         else:
             doc_date = self._issued_date.date().toPyDate()
+        extra = ({"issue_date": self._issued_date.date().toPyDate()}
+                 if self._doc_type == "invoice" else {})
         dlg = batch_issue_confirm_dialog.BatchIssueConfirmDialog(
             self, count=count, doc_type=self._doc_type,
-            delivery=self._delivery_combo.currentText(), doc_date=doc_date)
+            delivery=self._delivery_combo.currentText(), doc_date=doc_date, **extra)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return False
         self._delivery_combo.setCurrentText(dlg.delivery())
+        if self._doc_type == "invoice":
+            issued = dlg.issue_date()
+            # 支払期日はこの後ダイアログの値を入れるので、追従は起きても上書きされる
+            self._issued_date.setDate(QDate(issued.year, issued.month, issued.day))
         chosen = dlg.doc_date()
         target = self._due_date if self._doc_type == "invoice" else self._issued_date
         target.setDate(QDate(chosen.year, chosen.month, chosen.day))
@@ -1772,17 +1842,45 @@ class IssuanceFromProjectWidget(QWidget):
 
     def _issue_with_approval(self, rows: list):
         """承認を取ってから発行する。発行しなかったら None。"""
+        self._redate_issued = self._ask_redate(rows)
         content, summary = self._approval_request(rows)
         ticket = approval_flow.obtain_approval(self, "batch", content, summary)
         if ticket is None:
             return None
         numbers: list[str] = []
+        self._approver_name = ticket.approver_name
         try:
             errors, notify_items = self._do_issue_rows(rows)
             numbers = [item["doc_number"] for item in notify_items]
         finally:
+            self._approver_name, self._redate_issued = "", False
             ticket.finish(numbers)
         return errors, notify_items
+
+    def _ask_redate(self, rows: list) -> bool:
+        """発行済みの請求書を出し直すとき、請求日も変えるかを確かめる。"""
+        if self._doc_type != "invoice":
+            return False
+        issued_on = self._issued_date.date().toPyDate()
+        session = get_session()
+        try:
+            count = 0
+            for _row, (_pm, invoice_id, _rcp) in rows:
+                iss = get_issuance(session, invoice_id) if invoice_id else None
+                if (iss and iss.status == "発行済み" and iss.issued_at
+                        and iss.issued_at.date() != issued_on):
+                    count += 1
+        finally:
+            session.close()
+        if not count:
+            return False
+        return QMessageBox.question(
+            self, "請求日の変更",
+            f"発行済みの請求書が{count}件あります。\n"
+            f"その請求日も {issued_on:%Y/%m/%d} に変更しますか？\n"
+            "「いいえ」は、前の請求日のまま出力します。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
     def _approval_request(self, rows: list) -> tuple[dict, str]:
         """まとめて発行の、承認の対象になる内容と、承認者に見せる要約。"""
@@ -1815,13 +1913,26 @@ class IssuanceFromProjectWidget(QWidget):
             "rows": entries,
         }
         label = "請求書" if is_invoice else "領収書"
+        # 今日の請求日・初期表示の備考は含めない（承認の翌日でも一致するように）
+        extra = []
+        if is_invoice:
+            issued_on = self._issued_date.date().toPyDate()
+            if issued_on != date.today():
+                content["issue_date"] = issued_on.isoformat()
+                extra.append(f"請求日：{content['issue_date']}")
+            if self._edited_notes() is not None:
+                content["notes"] = self._edited_notes()
+                extra.append(f"備考：{content['notes']}")
+            if self._redate_issued:
+                content["redate"] = True
+                extra.append("発行済みの請求書の請求日も変更")
         head = [
             f"まとめて発行（{label}）　{self._proj_combo.currentText()}　"
             f"{len(entries)}件　合計 ¥{total:,}",
             f"{'支払期日' if is_invoice else '発行日'}：{content['date']}",
             f"発行方法：{content['delivery']}　発行元：{self._issuer_combo.currentText()}",
         ]
-        return content, "\n".join(head + lines)
+        return content, "\n".join(head + extra + lines)
 
     def _issue_checked(self):
         if self._need_project():

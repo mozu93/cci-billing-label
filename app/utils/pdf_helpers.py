@@ -198,7 +198,8 @@ def generate_and_open(issuance, session, reissue: bool = False,
                              recipient_address2=address2,
                              subject=subject,
                              due_date=due_date,  # None → invoice_pdf側で翌月末自動設定
-                             notes=proj_notes)
+                             notes=(issuance.notes if issuance.notes is not None
+                                    else proj_notes or None))
         issuance.pdf_path = path
         if commit:
             session.commit()

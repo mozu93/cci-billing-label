@@ -1,5 +1,5 @@
 # app/services/operation_log_service.py
-from datetime import datetime
+from datetime import date, datetime
 
 from app.database.models import OperationLog
 from app.utils import current_user
@@ -35,6 +35,17 @@ def add_logs(session, action: str, target_type: str,
             detail=detail,
         ))
     session.commit()
+
+
+def issue_detail_suffix(issued_on: date | None, approver_name: str = "") -> str:
+    """発行の操作ログの末尾。ログの日時は操作した日時なので、書類の日付が
+    違うときは発行日を、承認を取ったときは承認者を書き添える。"""
+    text = ""
+    if issued_on and issued_on != date.today():
+        text += f"　発行日：{issued_on:%Y/%m/%d}"
+    if approver_name:
+        text += f"　承認者：{approver_name}"
+    return text
 
 
 def search_logs(session, from_dt: datetime, to_dt: datetime,

@@ -166,7 +166,10 @@ def get_issuance_ledger(session: Session, date_from: date,
     rows = []
     for iss in session.query(Issuance).all():
         when = iss.issued_at or iss.created_at
-        if not iss.doc_number or when is None or not start <= when <= end:
+        # 発行日を先の日付にした書類も、操作した日の期間で漏れないようにする
+        in_range = any(d is not None and start <= d <= end
+                       for d in (when, iss.created_at))
+        if not iss.doc_number or not in_range:
             continue
         void = None
         if iss.status == "取消":

@@ -349,13 +349,14 @@ def create_direct_issuances(session: Session, lines_data: list[dict],
                             due_date=None,
                             recipient_honorific: str = "",
                             issued_on: date | None = None,
-                            count: int = 1) -> list[Issuance]:
+                            count: int = 1,
+                            notes: str | None = None) -> list[Issuance]:
     """同じ内容の文書を count 件、連番で1回のトランザクションにまとめて発行する。
 
     共有DBでは1件ごとにcommitすると往復が件数ぶん増えて遅いため、番号予約・
     明細・入金をまとめて書き込み、最後に1回だけcommitする。途中で失敗したら
     全件が取り消され、番号も戻る（欠番にならない）。
-    issued_on: 発行日（領収書の日付・入金日）。未指定なら今日。"""
+    issued_on: 発行日（書類の日付。領収書は入金日も）。未指定なら今日。"""
     from app.database.models import Project
     sys_proj = (session.query(Project)
                 .filter_by(name=project_name, project_type="counter")
@@ -402,6 +403,7 @@ def create_direct_issuances(session: Session, lines_data: list[dict],
         seal_image_id=seal_image_id,
         show_recipient_person=show_recipient_person,
         recipient_honorific=recipient_honorific,
+        notes=notes,
     ) for doc_number in doc_numbers]
     id_by_number: dict[str, int] = {}
     for chunk in _chunks(issuance_rows, _BULK_INSERT_ROWS):
@@ -586,7 +588,9 @@ def update_direct_issuance(session: Session, issuance_id: int,
                             bank_account_id: int | None = None,
                             seal_image_id: int | None = None,
                             show_recipient_person: bool = True,
-                            due_date=None) -> Issuance:
+                            due_date=None,
+                            issued_on: date | None = None,
+                            notes: str | None = None) -> Issuance:
     issuance = session.get(Issuance, issuance_id)
     if issuance is None:
         raise ValueError("発行データが見つかりません。")
@@ -613,7 +617,11 @@ def update_direct_issuance(session: Session, issuance_id: int,
         issuance.staff_id = staff_id
     if staff_name:
         issuance.staff_name = staff_name
-    issuance.issued_at = datetime.now()
+    now = datetime.now()
+    issuance.issued_at = (datetime.combine(issued_on, now.time())
+                          if issued_on else now)
+    if notes is not None:
+        issuance.notes = notes
     for ld in lines_data:
         session.add(IssuanceLine(
             issuance_id=issuance.id,

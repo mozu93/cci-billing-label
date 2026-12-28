@@ -12,10 +12,12 @@ from PyQt6.QtWidgets import (
     QLabel, QRadioButton, QVBoxLayout,
 )
 
+from app.ui.invoice_options_dialog import follow_due_date
+
 
 class BatchIssueConfirmDialog(QDialog):
     def __init__(self, parent, count: int, doc_type: str, delivery: str,
-                 doc_date: date):
+                 doc_date: date, issue_date: date | None = None):
         super().__init__(parent)
         label = "請求書" if doc_type == "invoice" else "領収書"
         self.setWindowTitle(f"{label}の発行")
@@ -43,12 +45,26 @@ class BatchIssueConfirmDialog(QDialog):
         radios.addStretch()
         grid.addLayout(radios, 0, 1)
 
+        # 請求書は請求日も確かめる（領収書は下の日付が発行日）
+        self._issue_edit = None
+        row = 1
+        if issue_date is not None:
+            grid.addWidget(QLabel("請求日："), row, 0)
+            self._issue_edit = QDateEdit(
+                QDate(issue_date.year, issue_date.month, issue_date.day))
+            self._issue_edit.setCalendarPopup(True)
+            self._issue_edit.setDisplayFormat("yyyy/MM/dd")
+            grid.addWidget(self._issue_edit, row, 1)
+            row += 1
         self._date_label = QLabel("支払期日：" if doc_type == "invoice" else "発行日：")
-        grid.addWidget(self._date_label, 1, 0)
+        grid.addWidget(self._date_label, row, 0)
         self._date_edit = QDateEdit(QDate(doc_date.year, doc_date.month, doc_date.day))
         self._date_edit.setCalendarPopup(True)
         self._date_edit.setDisplayFormat("yyyy/MM/dd")
-        grid.addWidget(self._date_edit, 1, 1)
+        grid.addWidget(self._date_edit, row, 1)
+        if self._issue_edit is not None:
+            self._issue_prev = issue_date
+            self._issue_edit.dateChanged.connect(self._on_issue_date_changed)
         layout.addLayout(grid)
 
         buttons = QDialogButtonBox(
@@ -61,6 +77,14 @@ class BatchIssueConfirmDialog(QDialog):
 
     def delivery(self) -> str:
         return "メール送付" if self._mail_radio.isChecked() else "印刷"
+
+    def _on_issue_date_changed(self, qdate):
+        new = qdate.toPyDate()
+        follow_due_date(self._date_edit, self._issue_prev, new)
+        self._issue_prev = new
+
+    def issue_date(self) -> date | None:
+        return self._issue_edit.date().toPyDate() if self._issue_edit else None
 
     def doc_date(self) -> date:
         return self._date_edit.date().toPyDate()

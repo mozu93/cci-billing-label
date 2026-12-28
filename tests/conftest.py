@@ -65,6 +65,8 @@ def _allow_all_operations(request, monkeypatch):
     monkeypatch.setattr(permission_service, "can_void", lambda *a: True)
 
     class _Ticket:
+        approver_name = ""
+
         def finish(self, doc_numbers):
             pass
 

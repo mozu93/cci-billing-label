@@ -17,6 +17,14 @@ def _next_month_end(from_date=None) -> date:
     return date(y, m, calendar.monthrange(y, m)[1])
 
 
+def follow_due_date(due_edit, old: date, new: date) -> None:
+    """請求日を変えたとき、支払期日が既定（翌月末）のままなら合わせて動かす。
+    手で決めた支払期日は変えない。"""
+    if due_edit.date().toPyDate() == _next_month_end(old):
+        d = _next_month_end(new)
+        due_edit.setDate(QDate(d.year, d.month, d.day))
+
+
 class InvoiceOptionsDialog(QDialog):
     """請求書PDF生成前に支払期限と出力オプションを確認するダイアログ。"""
 

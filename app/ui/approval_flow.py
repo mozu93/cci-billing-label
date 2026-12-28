@@ -18,8 +18,9 @@ from app.utils import app_config, current_user
 class Ticket:
     """使うことにした承認1件。発行が終わったら finish() を呼ぶ。"""
 
-    def __init__(self, approval_id: int):
+    def __init__(self, approval_id: int, approver_name: str = ""):
         self.approval_id = approval_id
+        self.approver_name = approver_name
 
     def finish(self, doc_numbers: list[str]) -> None:
         """発行した番号を残す。空なら、承認は使わなかったことにする。"""
@@ -176,9 +177,10 @@ def obtain_approval(parent, kind: str, content: dict, summary: str) -> Ticket | 
     session = get_session()
     try:
         claimed = approval_service.claim(session, approval_id)
+        approver_name = approval_service.approver_name_of(session, approval_id)
     finally:
         session.close()
     if not claimed:
         QMessageBox.warning(parent, "発行できません", "この承認はすでに使われています。")
         return None
-    return Ticket(approval_id)
+    return Ticket(approval_id, approver_name)

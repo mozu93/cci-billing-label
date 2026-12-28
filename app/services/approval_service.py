@@ -166,6 +166,11 @@ def claim(session: Session, approval_id: int) -> bool:
     return count == 1
 
 
+def approver_name_of(session: Session, approval_id: int) -> str:
+    approval = session.get(IssuanceApproval, approval_id)
+    return (approval.approver_name or "") if approval else ""
+
+
 def finish(session: Session, approval_id: int, doc_numbers: list[str]) -> None:
     """発行した番号を残す。何も発行しなかったら、承認を使える状態に戻す。"""
     approval = session.get(IssuanceApproval, approval_id)

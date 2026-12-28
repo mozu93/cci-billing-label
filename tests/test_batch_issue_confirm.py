@@ -66,7 +66,8 @@ def _fake_dialog(monkeypatch, accept, delivery="印刷", doc_date=date(2026, 11,
     seen = {}
 
     class _Dlg:
-        def __init__(self, parent, count, doc_type, delivery, doc_date):
+        def __init__(self, parent, count, doc_type, delivery, doc_date, issue_date=None):
+            self._issue_date = issue_date
             seen.update(count=count, delivery=delivery, doc_date=doc_date)
 
         def exec(self):
@@ -74,6 +75,9 @@ def _fake_dialog(monkeypatch, accept, delivery="印刷", doc_date=date(2026, 11,
 
         def delivery(self_):
             return delivery_value
+
+        def issue_date(self_):
+            return self_._issue_date
 
         def doc_date(self_):
             return date_value

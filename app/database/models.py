@@ -268,6 +268,8 @@ class Issuance(Base):
     # 領収書の宛名の敬称（様／御中）。空なら宛名ありは「様」、宛名なしは印字しない。
     recipient_honorific = Column(String(10), default="")
     issued_at = Column(DateTime, nullable=True)
+    # 請求書の備考。NULL は未指定（名簿の備考か定型文）、空文字は備考なし。
+    notes = Column(Text, nullable=True)
     # 単発発行の支払期限。名簿発行は Project.due_date を使うため通常は空。
     due_date = Column(Date, nullable=True)
     mail_subject = Column(String(500), default="")

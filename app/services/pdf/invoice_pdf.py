@@ -1,5 +1,6 @@
 # app/services/pdf/invoice_pdf.py
 import os
+import html
 import calendar as _cal
 import unicodedata
 from datetime import date as _date
@@ -18,6 +19,8 @@ from app.services.pdf.seal_image import seal_image_reader
 from app.utils.applog import get_logger
 
 _log = get_logger(__name__)
+
+DEFAULT_NOTE = "恐れ入りますが、振込手数料は貴社にてご負担願います。"
 
 # ── 白黒カラー ──────────────────────────────────────────────
 C_BLACK  = HexColor("#1A1A1A")
@@ -136,7 +139,7 @@ def generate_invoice_pdf(issuance, company, output_path: str,
                           recipient_address2: str = "",
                           subject: str = "",
                           due_date=None,
-                          notes: str = "") -> str:
+                          notes: str | None = None) -> str:
     register_fonts()
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
@@ -256,14 +259,18 @@ def generate_invoice_pdf(issuance, company, output_path: str,
         story.append(_build_bank_block(bank_account, W))
 
     # ── ⑦ 備考 ──────────────────────────────────────────────
-    _DEFAULT_NOTE = "恐れ入りますが、振込手数料は貴社にてご負担願います。"
-    display_notes = notes if notes else _DEFAULT_NOTE
-    story.append(Spacer(1, 3*mm))
-    story.append(HRFlowable(width=W, thickness=0.5, color=C_BORDER))
-    story.append(Spacer(1, 2*mm))
-    story.append(Paragraph("備考", _s("note_ttl", size=10, color=C_SUB)))
-    story.append(Spacer(1, 1*mm))
-    story.append(Paragraph(display_notes, _s("note_body", size=10, color=C_BLACK)))
+    if notes is None:
+        notes = getattr(issuance, "notes", None)
+    if notes is None:
+        notes = DEFAULT_NOTE
+    if notes.strip():   # 空にしたときは備考欄を出さない
+        body = html.escape(notes.strip()).replace("\n", "<br/>")
+        story.append(Spacer(1, 3*mm))
+        story.append(HRFlowable(width=W, thickness=0.5, color=C_BORDER))
+        story.append(Spacer(1, 2*mm))
+        story.append(Paragraph("備考", _s("note_ttl", size=10, color=C_SUB)))
+        story.append(Spacer(1, 1*mm))
+        story.append(Paragraph(body, _s("note_body", size=10, color=C_BLACK)))
 
     doc.build(story)
     return output_path

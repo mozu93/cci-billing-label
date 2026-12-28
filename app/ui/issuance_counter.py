@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QLineEdit, QSpinBox, QComboBox, QLabel, QPushButton,
     QMessageBox, QFrame, QScrollArea, QStyleFactory, QDialog,
     QCheckBox, QDateEdit, QCompleter, QInputDialog, QProgressDialog, QApplication,
+    QPlainTextEdit,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QDate, QTimer, QThread, QStringListModel
 from PyQt6.QtGui import QIntValidator
@@ -26,6 +27,9 @@ from app.services.project_service import get_project_by_id
 from app.ui.item_template_management import TAX_RATE_OPTIONS
 from app.ui.staff_auth import may_issue, ISSUE_DENIED
 from app.ui import approval_flow
+from app.ui.invoice_options_dialog import follow_due_date, _next_month_end
+from app.services.operation_log_service import issue_detail_suffix
+from app.services.pdf.invoice_pdf import DEFAULT_NOTE
 from app.services import approval_service
 from app.utils import current_user
 from app.utils.applog import get_logger
@@ -370,6 +374,18 @@ class IssuanceCounterWidget(QWidget):
     def _on_issuer_combo_changed(self, _):
         self._reload_bank_seal_combo()
 
+    def _on_invoice_date_changed(self, qdate):
+        new = qdate.toPyDate()
+        follow_due_date(self._due_date, self._invoice_date_prev, new)
+        self._invoice_date_prev = new
+
+    def _set_invoice_date(self, value: date) -> None:
+        """保存していた請求日を戻す。支払期日は動かさない。"""
+        self._invoice_date.blockSignals(True)
+        self._invoice_date.setDate(QDate(value.year, value.month, value.day))
+        self._invoice_date.blockSignals(False)
+        self._invoice_date_prev = value
+
     def _load_edit_data(self):
         """編集モード：既存の Issuance からフォームを復元する。"""
         from app.database.connection import get_session
@@ -402,6 +418,13 @@ class IssuanceCounterWidget(QWidget):
                     )
                 self._show_person_chk.setChecked(
                     iss.show_recipient_person if iss.show_recipient_person is not None else True)
+                if iss.issued_at:
+                    self._set_invoice_date(iss.issued_at.date())
+                if iss.due_date:
+                    d = iss.due_date
+                    self._due_date.setDate(QDate(d.year, d.month, d.day))
+                self._notes_edit.setPlainText(
+                    iss.notes if iss.notes is not None else DEFAULT_NOTE)
             elif self._doc_type_str == "receipt":
                 if iss.company_settings_id is not None:
                     self._reload_issuer_combo(
@@ -655,6 +678,14 @@ class IssuanceCounterWidget(QWidget):
             opts_form.addRow("発行元",   self._issuer_combo)
             opts_form.addRow("銀行口座", self._bank_combo)
             opts_form.addRow("印鑑",     self._seal_combo)
+            self._invoice_date_prev = date.today()
+            self._invoice_date = QDateEdit(QDate.currentDate())
+            self._invoice_date.setCalendarPopup(True)
+            self._invoice_date.setDisplayFormat("yyyy/MM/dd")
+            self._invoice_date.setToolTip(
+                "請求書に印字する日付。来所予定日などの先の日付も指定できます。")
+            self._invoice_date.dateChanged.connect(self._on_invoice_date_changed)
+            opts_form.addRow("請求日", self._invoice_date)
 
             from app.utils.app_config import get_config as _gcfg
             _last_inv = _gcfg().get("last_issuance_counter_invoice", {})
@@ -677,6 +708,12 @@ class IssuanceCounterWidget(QWidget):
             self._btn_filename = QPushButton("PDFファイル名を設定…")
             self._btn_filename.clicked.connect(self._open_filename_settings)
             opts_form.addRow("保存名", self._btn_filename)
+            self._notes_edit = QPlainTextEdit(DEFAULT_NOTE)
+            self._notes_edit.setTabChangesFocus(True)
+            self._notes_edit.setFixedHeight(58)
+            self._notes_edit.setToolTip(
+                "請求書の備考欄に印字します。空にすると備考欄を出しません。")
+            opts_form.addRow("備考", self._notes_edit)
         else:
             self._issuer_combo = QComboBox()
             self._seal_combo   = QComboBox()
@@ -1242,6 +1279,11 @@ class IssuanceCounterWidget(QWidget):
                 postal=self._postal_code_edit.text(),
                 address1=self._address1_edit.text(),
                 address2=self._address2_edit.text())
+            issued = self._invoice_date.date().toPyDate()
+            if issued != date.today():
+                fields["issue_date"] = issued.isoformat()
+            if self._notes_edit.toPlainText() != DEFAULT_NOTE:
+                fields["notes"] = self._notes_edit.toPlainText()
         if self._simplified:
             fields.update(
                 count=self._count_spin.value(),
@@ -1274,6 +1316,7 @@ class IssuanceCounterWidget(QWidget):
                   ("発行元", self._issuer_combo.currentText()),
                   ("発行日", f.get("issue_date", "")),
                   ("敬称", f.get("honorific", "")),
+                  ("備考", f.get("notes", "")),
                   ("支払期日", f.get("due_date", "")),
                   ("振込先", self._bank_combo.currentText()
                    if self._doc_type_str == "invoice" else ""),
@@ -1332,6 +1375,9 @@ class IssuanceCounterWidget(QWidget):
         _select(self._seal_combo, f["seal"])
         if self._doc_type_str == "invoice":
             _select(self._bank_combo, f["bank"])
+            self._set_invoice_date(date.fromisoformat(f["issue_date"])
+                                   if f.get("issue_date") else date.today())
+            self._notes_edit.setPlainText(f.get("notes", DEFAULT_NOTE))
             self._show_person_chk.setChecked(f["show_person"])
             self._due_date.setDate(QDate.fromString(f["due_date"], "yyyy-MM-dd"))
             self._window_envelope_chk.setChecked(f["window_envelope"])
@@ -1421,8 +1467,11 @@ class IssuanceCounterWidget(QWidget):
         kwargs = dict(subject=self._derive_project_name())
         if is_invoice:
             qd = self._due_date.date()
+            issued = self._invoice_date.date()
             fields.update(bank_account_id=self._bank_combo.currentData(),
-                          show_recipient_person=self._show_person_chk.isChecked())
+                          show_recipient_person=self._show_person_chk.isChecked(),
+                          issued_at=datetime(issued.year(), issued.month(), issued.day()),
+                          notes=self._notes_edit.toPlainText())
             kwargs.update(
                 due_date=date(qd.year(), qd.month(), qd.day()),
                 window_envelope=self._window_envelope_chk.isChecked(),
@@ -1586,7 +1635,8 @@ class IssuanceCounterWidget(QWidget):
             issued_numbers = [i.doc_number for i in issuances]
             _add_logs(session, "発行", "issuance",
                       [(i.id, f"領収書 {i.doc_number} 宛先："
-                              f"{i.recipient_organization or '（簡易インボイス）'}")
+                              f"{i.recipient_organization or '（簡易インボイス）'}"
+                              + issue_detail_suffix(issued_on, ticket.approver_name))
                        for i in issuances])
             progress.setValue(1)
             progress.setLabelText(f"PDFを作成中…（0 / {count}枚）")
@@ -1782,10 +1832,12 @@ class IssuanceCounterWidget(QWidget):
             _save_cfg(_cfg)
 
         doc_type = self._doc_type_str
-        due_date = None
+        due_date = issued_on = notes = None
         if doc_type == "invoice":
             qd = self._due_date.date()
             due_date = date(qd.year(), qd.month(), qd.day())
+            issued_on = self._invoice_date.date().toPyDate()
+            notes = self._notes_edit.toPlainText()
         ticket = self._obtain_ticket(lines_data)
         if ticket is None:
             return
@@ -1815,9 +1867,12 @@ class IssuanceCounterWidget(QWidget):
                     seal_image_id         = seal_image_id,
                     show_recipient_person = show_recipient_person,
                     due_date              = due_date,
+                    issued_on             = issued_on,
+                    notes                 = notes,
                 )
                 _add_log(session, "内容修正", "issuance", iss.id,
-                         f"{label} {iss.doc_number} 宛先：{iss.recipient_organization or iss.recipient_name}")
+                         f"{label} {iss.doc_number} 宛先：{iss.recipient_organization or iss.recipient_name}"
+                         + issue_detail_suffix(issued_on, ticket.approver_name))
             else:
                 project_name = self._derive_project_name()
                 today = date.today()
@@ -1844,9 +1899,12 @@ class IssuanceCounterWidget(QWidget):
                     seal_image_id         = seal_image_id,
                     show_recipient_person = show_recipient_person,
                     due_date              = due_date,
+                    issued_on             = issued_on,
+                    notes                 = notes,
                 )
                 _add_log(session, "発行", "issuance", iss.id,
-                         f"{label} {iss.doc_number} 宛先：{iss.recipient_organization or iss.recipient_name}")
+                         f"{label} {iss.doc_number} 宛先：{iss.recipient_organization or iss.recipient_name}"
+                         + issue_detail_suffix(issued_on, ticket.approver_name))
             issued_no = iss.doc_number   # セッションを閉じた後も表示に使う
             numbers.append(issued_no)
             from app.utils import pdf_helpers
@@ -2137,6 +2195,8 @@ class IssuanceCounterWidget(QWidget):
                 self._window_envelope_chk.isChecked(),
                 self._postal_code_edit.text(), self._address1_edit.text(),
                 self._address2_edit.text(),
+                self._invoice_date.date().toString("yyyyMMdd"),
+                self._notes_edit.toPlainText(),
             ]
         lines = tuple(tuple(sorted(l.items())) for l in self._collect_lines_data())
         return tuple(fields) + (lines,)
@@ -2155,6 +2215,10 @@ class IssuanceCounterWidget(QWidget):
             self._postal_code_edit.clear()
             self._address1_edit.clear()
             self._address2_edit.clear()
+            self._set_invoice_date(date.today())
+            d = _next_month_end()
+            self._due_date.setDate(QDate(d.year, d.month, d.day))
+            self._notes_edit.setPlainText(DEFAULT_NOTE)
         for row in list(self._rows):
             self._remove_row(row)
         self._add_row()
