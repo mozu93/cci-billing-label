@@ -147,13 +147,16 @@ def generate_receipt_originals_pdf(issuances: list, company, output_path: str,
 
 def generate_receipts_a4_pdf(issuances: list, company, output_path: str,
                              seal_image=None, include_copy: bool = False,
-                             on_progress=None) -> str:
-    """領収書をA4横に4面（2列×2段）ずつ並べた1つのPDFにする（簡易インボイス用）。
+                             on_progress=None, reissue: bool = False,
+                             issuer_for=None) -> str:
+    """領収書をA4横に4面（2列×2段）ずつ並べた1つのPDFにする。
 
     1面は約148×105mm（A6横）。include_copy=False は4面とも別番号の原本
     （左→右、上→下の番号順）。True は列ごとに「原本（上）＋控え（下）」を並べ、
     1ページに別番号2枚を載せる。
     on_progress は、描いた枚数（番号の数）を受け取る呼び出し（進捗表示用）。
+    発行元が書類ごとに違うとき（再発行）は、issuer_for に
+    「発行データ → (会社情報, 印鑑)」を渡す。company と seal_image は使わない。
     """
     from reportlab.lib.pagesizes import A4, landscape
     register_fonts()
@@ -173,17 +176,19 @@ def generate_receipts_a4_pdf(issuances: list, company, output_path: str,
     c = Canvas(output_path, pagesize=(page_w, page_h))
     first, last = issuances[0].doc_number, issuances[-1].doc_number
     c.setTitle(f"領収書_{first}" if first == last else f"領収書_{first}〜{last}")
-    c.setAuthor(getattr(company, "name", "") or "")
+    issuer_for = issuer_for or (lambda _iss: (company, seal_image))
+    c.setAuthor(getattr(issuer_for(issuances[0])[0], "name", "") or "")
     for start in range(0, len(items), 4):
         for i, (iss, is_copy) in enumerate(items[start:start + 4]):
             if include_copy:
                 col, row = i // 2, i % 2
             else:
                 col, row = i % 2, i // 2
-            _draw_one(c, iss, company, seal_image,
+            iss_company, iss_seal = issuer_for(iss)
+            _draw_one(c, iss, iss_company, iss_seal,
                       col * slot_w + margin,
                       page_h - (row + 1) * slot_h + margin,
-                      draw_w, draw_h, is_copy=is_copy)
+                      draw_w, draw_h, is_copy=is_copy, reissue=reissue)
         # A4に4面のときは切り取り線（破線）を印刷しない
         c.showPage()
         if on_progress:
@@ -217,15 +222,15 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
     TM     = 2.0 * mm
     INDENT = 11.0 * mm
 
-    # 外枠
-    c.setStrokeColor(C_BORDER)
-    c.setLineWidth(0.6)
-    c.rect(x0, y0, w, h)
-
-    top = y0 + h
-
     TITLE_H = 13.0 * mm
-    NAME_H  = 11.0 * mm
+    # 敬称の指定がある領収書で役職・氏名も印字するときは、宛名を2段にする
+    org    = (issuance.recipient_organization or "").strip()
+    person = (issuance.recipient_name or "").strip()
+    honorific = (getattr(issuance, "recipient_honorific", "") or "").strip()
+    two_line = bool(
+        org and person and honorific == "様"
+        and getattr(issuance, "show_recipient_person", True) is not False)
+    NAME_H  = 16.0 * mm if two_line else 11.0 * mm
     AMT_H   = 14.0 * mm
     UEKI_H  = 7.0 * mm
     SEP_GAP = 5.0 * mm
@@ -284,6 +289,24 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
         tada_fs = min(tada_fs, TADA_LINE_H / 1.25)
     TADA_H = TADA_LINE_H * tada_n_lines
 
+    # 行間を詰めても入りきらないときは、中身ごと縮小して枠内に収める。
+    # 枠を大きく取って同じ比率で縮めるので、紙の上の外枠の大きさは変わらない
+    k = (fixed_h + TADA_H + 1.5 * mm) / h
+    if k > 1:
+        c.translate(cx, cy)
+        c.scale(1 / k, 1 / k)
+        c.translate(-cx, -cy)
+        w, h = w * k, h * k
+        x0, y0 = cx - w / 2, cy - h / 2
+        text_x = x0 + P + INDENT
+
+    # 外枠
+    c.setStrokeColor(C_BORDER)
+    c.setLineWidth(0.6)
+    c.rect(x0, y0, w, h)
+
+    top = y0 + h
+
     # ── 枠の上下中央に近づける：内容量に対して枠が広いぶんを
     #    上下に等分の余白として振り分ける（狭いときは詰めて崩れないようにする） ──
     slack = h - fixed_h - TADA_H
@@ -333,27 +356,38 @@ def _draw_one(c, issuance, company, seal_image, x0, y0, w, h,
     # ── 宛名 ─────────────────────────────────────────────
     cur -= NAME_H
 
-    recipient = (issuance.recipient_organization or issuance.recipient_name or "").strip()
+    recipient = org or person
+    if two_line:
+        dept = (getattr(issuance, "recipient_department", "") or "").strip()
+        bottom_text = "　".join(p for p in (dept, person) if p)
+    else:
+        bottom_text = recipient
     name_rx   = x0 + w * 0.75
     name_line_lx = x0 + P
     name_line_rx = name_line_lx + (name_rx - 5 * mm - name_line_lx) * 0.8
-    _line(c, name_line_lx, cur + NAME_H * 0.25,
-          name_line_rx, cur + NAME_H * 0.25, black, 0.5)
+    line_y = cur + 2.75 * mm          # 下線
+    text_y = cur + 4.2 * mm           # 下線の上の文字
+    _line(c, name_line_lx, line_y, name_line_rx, line_y, black, 0.5)
 
     name_max_w = name_line_rx - (x0 + P + 2 * mm)
-    name_fs    = 14
-    while name_fs > 6 and stringWidth(recipient, FONT_NORMAL, name_fs) > name_max_w:
-        name_fs -= 0.5
+
+    def _fit(text: str, size: float) -> float:
+        while size > 6 and stringWidth(text, FONT_NORMAL, size) > name_max_w:
+            size -= 0.5
+        return size
+
     c.setFillColor(black)
-    c.setFont(FONT_NORMAL, name_fs)
-    c.drawString(x0 + P + 2 * mm, cur + NAME_H * 0.38, recipient)
+    c.setFont(FONT_NORMAL, _fit(bottom_text, 14))
+    c.drawString(x0 + P + 2 * mm, text_y, bottom_text)
+    if two_line:
+        c.setFont(FONT_NORMAL, _fit(org, 12))
+        c.drawString(x0 + P + 2 * mm, text_y + 6.5 * mm, org)
     # 敬称：宛名ありは既定「様」。宛名なし（簡易インボイス）は選択された場合のみ、宛名欄の末尾に印字する。
-    honorific = (getattr(issuance, "recipient_honorific", "") or "").strip()
     if recipient or honorific:
         c.setFont(FONT_NORMAL, 14)
         # 宛名なしは下線の右端に続けて印字（宛名を手書きする欄の末尾）
         hx = name_line_rx + 1.5 * mm if not recipient else name_rx - 4.5 * mm
-        c.drawString(hx, cur + NAME_H * 0.33, honorific or "様")
+        c.drawString(hx, cur + 3.6 * mm, honorific or "様")
 
     # ── 金額 + 収入印紙枠 ─────────────────────────────────
     cur  -= AMT_H

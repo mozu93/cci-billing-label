@@ -3,7 +3,7 @@ import os
 from datetime import date
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
-    QPushButton, QComboBox, QLabel, QHeaderView, QMessageBox, QLineEdit,
+    QPushButton, QCheckBox, QComboBox, QLabel, QHeaderView, QMessageBox, QLineEdit,
     QInputDialog,
 )
 from PyQt6.QtCore import Qt, QTimer
@@ -144,6 +144,26 @@ class ReissueWidget(QWidget):
         self._btn_trace.clicked.connect(self._refresh_delivery_status)
         search_row.addWidget(self._btn_trace)
         layout.addLayout(search_row)
+
+        # ── 領収書の印刷方法 ─────────────────────────────────────────
+        from app.utils.app_config import get_config
+        opts = get_config().get("last_reissue_receipt", {})
+        receipt_row = QHBoxLayout()
+        receipt_row.addWidget(QLabel("領収書の印刷："))
+        self._copy_chk = QCheckBox("控えを出力する")
+        self._copy_chk.setChecked(opts.get("include_copy", True))
+        receipt_row.addWidget(self._copy_chk)
+        self._a4_chk = QCheckBox("A4用紙に4枚並べて印刷する")
+        self._a4_chk.setChecked(opts.get("a4_four_up", False))
+        self._a4_chk.setToolTip(
+            "A4横・2列×2段。選んだ領収書を、1つのPDFに詰めて並べます。")
+        receipt_row.addWidget(self._a4_chk)
+        receipt_row.addStretch()
+        layout.addLayout(receipt_row)
+        # メール添付は常にA6横・原本のみ
+        self._delivery_combo.currentTextChanged.connect(
+            lambda method: [chk.setEnabled(method == "印刷")
+                            for chk in (self._copy_chk, self._a4_chk)])
 
         # ── テーブル ─────────────────────────────────────────────────
         self._table = QTableWidget(0, 11)
@@ -486,10 +506,80 @@ class ReissueWidget(QWidget):
             return
 
         delivery = self._delivery_combo.currentText()
+        if delivery == "印刷":
+            from app.utils.app_config import get_config, save_config
+            cfg = get_config()
+            cfg["last_reissue_receipt"] = {
+                "include_copy": self._copy_chk.isChecked(),
+                "a4_four_up": self._a4_chk.isChecked(),
+            }
+            save_config(cfg)
+            if self._a4_chk.isChecked():
+                # 領収書はまとめて1つのPDFにする。請求書などは下で1件ずつ出す
+                receipt_ids = self._receipt_ids(ids)
+                if receipt_ids:
+                    if self._reissue_receipts_four_up(receipt_ids) == "cancel":
+                        return
+                    ids = [i for i in ids if i not in receipt_ids]
         for iss_id in ids:
             result = self._reissue_one(iss_id, delivery)
             if result == "cancel":
                 break
+
+    def _receipt_ids(self, ids: list[int]) -> list[int]:
+        """ids のうち、再発行できる（取消済みでない）領収書。"""
+        session = get_session()
+        try:
+            found = [(i, get_issuance(session, i)) for i in ids]
+            return [i for i, iss in found
+                    if iss and iss.doc_type == "receipt" and iss.status != VOID_STATUS]
+        finally:
+            session.close()
+
+    def _reissue_receipts_four_up(self, ids: list[int]) -> str:
+        """領収書をA4に4面で詰めた1つのPDFに再発行する。"ok"/"cancel"/"error"。"""
+        from PyQt6.QtWidgets import QFileDialog
+        from app.services.operation_log_service import add_log
+        from app.services.pdf.receipt_pdf import generate_receipts_a4_pdf
+        from app.services.print_service import open_pdf
+        from app.utils import pdf_helpers
+        session = get_session()
+        try:
+            issuances = [get_issuance_with_lines(session, i) for i in ids]
+            issuers = {}
+            for iss in issuances:
+                company, _bank, seal = pdf_helpers.get_issuer_for_project(
+                    session, get_project_by_id(session, iss.project_id), issuance=iss)
+                if not company:
+                    raise RuntimeError("発行元情報が設定されていません。")
+                issuers[iss.id] = (company, seal)
+            filename = (
+                pdf_helpers.build_pdf_filename(issuances[0], reissue=True)
+                if len(issuances) == 1
+                else f"{issuances[0].doc_number}-{issuances[-1].doc_number}_A4_再発行.pdf")
+            path, _ = QFileDialog.getSaveFileName(
+                self, "PDFの保存先を選択",
+                os.path.join(pdf_helpers.get_pdf_output_dir(), filename),
+                "PDF ファイル (*.pdf)")
+            if not path:
+                return "cancel"
+            generate_receipts_a4_pdf(
+                issuances, None, path, include_copy=self._copy_chk.isChecked(),
+                reissue=True, issuer_for=lambda iss: issuers[iss.id])
+            for iss in issuances:
+                iss.pdf_path = path
+            session.commit()
+            for iss in issuances:
+                add_log(session, "再発行", "issuance", iss.id,
+                        f"領収書 {iss.doc_number} 宛先："
+                        f"{iss.recipient_organization or iss.recipient_name}")
+            open_pdf(path)
+            return "ok"
+        except Exception as e:
+            QMessageBox.critical(self, "再発行エラー", str(e))
+            return "error"
+        finally:
+            session.close()
 
     def _reissue_one(self, iss_id: int, delivery: str) -> str:
         """1件再発行。"ok"/"cancel"/"error" を返す。"""
@@ -552,7 +642,8 @@ class ReissueWidget(QWidget):
                 if not _save_path:
                     return "cancel"
                 generate_and_open(iss, session, reissue=True, due_date=due_date,
-                                  save_path=_save_path, project=_proj)
+                                  save_path=_save_path, project=_proj,
+                                  receipt_include_copy=self._copy_chk.isChecked())
                 add_log(session, "再発行", "issuance", iss.id,
                         f"{_lbl} {iss.doc_number} 宛先：{iss.recipient_organization or iss.recipient_name}")
             return "ok"

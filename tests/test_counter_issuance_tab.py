@@ -562,7 +562,7 @@ def test_simplified_tab_has_honorific_choice(qtbot, memory_db):
     assert not hasattr(normal, "_honorific_combo")
     # 印刷オプション：控え・A4に4枚
     assert hasattr(w, "_copy_chk") and hasattr(w, "_a4_chk")
-    assert not hasattr(normal, "_a4_chk")
+    assert hasattr(normal, "_copy_chk") and hasattr(normal, "_a4_chk")
 
 
 def test_simplified_tab_issue_date_defaults_today_and_no_cut_lines(qtbot, memory_db, tmp_path):

@@ -122,3 +122,53 @@ def test_summary_wraps_only_between_items(qtbot, memory_db, width):
     items = label.text().replace("\u2060", "").split("／")
     for item in items:
         assert any(item in ln for ln in lines), f"「{item}」が途中で折り返された：{lines}"
+
+
+@pytest.mark.parametrize("doc_type", ["invoice", "receipt"])
+def test_buttons_guide_to_select_project(qtbot, memory_db, monkeypatch, doc_type):
+    """件名が「すべて」の間は案内の帯を出し、ボタンを押すと件名を選ぶよう促す。"""
+    from PyQt6.QtWidgets import QMessageBox
+    w = _make(qtbot, doc_type=doc_type)
+    assert w._proj_combo.currentData() is None
+    assert w._guide_label.isVisible()
+    shown, popups = [], []
+    monkeypatch.setattr(QMessageBox, "information",
+                        lambda _p, title, _text, *a: shown.append(title))
+    monkeypatch.setattr(w._proj_combo, "showPopup", lambda: popups.append(1))
+    buttons = [w._btn_preview, w._btn_issue, w._btn_export_xlsx, w._btn_import_xlsx]
+    for btn in buttons:
+        assert btn.isEnabled()
+        btn.click()
+    assert shown == ["件名を選んでください"] * 4 and len(popups) == 4
+
+
+def test_guide_is_hidden_when_project_is_selected(qtbot, memory_db):
+    from app.database.connection import get_session
+    from app.services.project_service import create_project
+    s = get_session()
+    from app.services.issuance_service import fiscal_year_of
+    from datetime import date
+    pid = create_project(s, "会費", None, fiscal_year_of(date.today()), "list").id
+    s.close()
+    w = _make(qtbot)
+    w._proj_combo.setCurrentIndex(w._proj_combo.findData(pid))
+    assert not w._guide_label.isVisible()
+
+
+def test_receipt_issue_date_is_shown_and_used(qtbot, memory_db, monkeypatch):
+    """領収書の発行日は画面で指定でき、確認画面の初期値にもなる。"""
+    from datetime import date
+    from PyQt6.QtCore import QDate
+    from PyQt6.QtWidgets import QDialog
+    from app.ui import batch_issue_confirm_dialog
+    w = _make(qtbot, doc_type="receipt", width=780)
+    assert w._issued_date.isVisible()
+    w._issued_date.setDate(QDate(2027, 5, 20))
+    seen = []
+
+    def _exec(dlg):
+        seen.append(dlg.doc_date())
+        return QDialog.DialogCode.Rejected
+    monkeypatch.setattr(batch_issue_confirm_dialog.BatchIssueConfirmDialog, "exec", _exec)
+    assert not w._confirm_issue(1)
+    assert seen == [date(2027, 5, 20)]

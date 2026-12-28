@@ -2,7 +2,7 @@
 from datetime import date
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QWidget, QLineEdit, QComboBox, QSpinBox, QTextEdit,
+    QWidget, QLineEdit, QCheckBox, QComboBox, QSpinBox, QTextEdit,
     QPushButton, QLabel, QMessageBox, QFrame,
     QScrollArea, QGroupBox, QSizePolicy
 )
@@ -300,7 +300,20 @@ class ProjectFormDialog(QDialog):
         self._doc_type.addItem("請求書", "invoice")
         self._doc_type.addItem("領収書", "receipt")
         preview_row.addWidget(self._doc_type)
-        btn_preview = QPushButton("プレビュー（宛先空）")
+        # 領収書の紙面の指定。初期値は、まとめて発行で前回使ったもの
+        from app.utils.app_config import get_config
+        last = get_config().get("last_issuance_from_project", {})
+        self._copy_chk = QCheckBox("控えを出力")
+        self._copy_chk.setChecked(last.get("receipt_include_copy", True))
+        self._a4_chk = QCheckBox("A4に4枚")
+        self._a4_chk.setChecked(last.get("receipt_a4_four_up", False))
+        for chk in (self._copy_chk, self._a4_chk):
+            preview_row.addWidget(chk)
+            chk.setEnabled(False)   # 初期の種別は請求書
+        self._doc_type.currentIndexChanged.connect(
+            lambda _i: [chk.setEnabled(self._doc_type.currentData() == "receipt")
+                        for chk in (self._copy_chk, self._a4_chk)])
+        btn_preview = QPushButton("プレビュー")
         btn_preview.clicked.connect(self._preview)
         preview_row.addWidget(btn_preview)
         preview_row.addStretch()
@@ -598,7 +611,9 @@ class ProjectFormDialog(QDialog):
             from app.utils import pdf_helpers
             try:
                 result = pdf_helpers.generate_preview(
-                    lines_data, self._doc_type.currentData(), session)
+                    lines_data, self._doc_type.currentData(), session,
+                    receipt_include_copy=self._copy_chk.isChecked(),
+                    receipt_a4=self._a4_chk.isChecked())
                 if result is None:
                     QMessageBox.warning(
                         self, "プレビュー不可",

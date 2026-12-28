@@ -67,7 +67,7 @@ def test_project_form_preview_warns_when_no_company(qtbot, memory_db, monkeypatc
     cat_id, t_id = _seed_category_and_template()
     import app.ui.project_form as pf
     import app.utils.pdf_helpers as ph
-    monkeypatch.setattr(ph, "generate_preview", lambda lines, doc_type, session: None)
+    monkeypatch.setattr(ph, "generate_preview", lambda lines, doc_type, session, **kwargs: None)
     warnings = []
     monkeypatch.setattr(pf.QMessageBox, "warning",
                         lambda *a, **k: warnings.append(a))
@@ -84,7 +84,7 @@ def test_project_form_preview_uses_selected_templates(qtbot, memory_db, monkeypa
     captured = {}
     import app.utils.pdf_helpers as ph
     monkeypatch.setattr(ph, "generate_preview",
-                        lambda lines, doc_type, session: captured.update(
+                        lambda lines, doc_type, session, **kwargs: captured.update(
                             lines=lines, doc_type=doc_type) or "ok")
     from app.ui.project_form import ProjectFormDialog
     dlg = ProjectFormDialog()

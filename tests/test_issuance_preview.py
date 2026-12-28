@@ -132,3 +132,74 @@ def test_revert_to_prepared_keeps_number(db_session):
     assert got.doc_number == number
     logs = [l.detail for l in db_session.query(OperationLog).filter_by(action="発行取消")]
     assert len(logs) == 1 and number in logs[0]
+
+
+def test_preview_from_project_form_does_not_reuse_file(db_session, preview_dir, monkeypatch):
+    """請求書のプレビューを開いたまま領収書をプレビューしても、上書きしない。"""
+    import app.services.print_service as print_service
+    from app.database.models import CompanySettings
+    from app.utils import pdf_helpers
+    monkeypatch.setattr(print_service, "open_pdf", lambda _path: True)
+    db_session.add(CompanySettings(name="テスト商工会議所"))
+    db_session.commit()
+    lines = [{"item_template_id": None, "item_name": "会費", "quantity": 1,
+              "unit": "式", "unit_price": 5000, "tax_rate": 10}]
+    first = pdf_helpers.generate_preview(lines, "invoice", db_session)
+    with open(first, "rb"):   # ビューアで開いている想定
+        second = pdf_helpers.generate_preview(lines, "receipt", db_session)
+    assert first != second
+
+
+@pytest.mark.parametrize("a4, size", [(False, (420, 595)), (True, (842, 595))])
+def test_project_form_receipt_preview(
+        qtbot, memory_db, preview_dir, monkeypatch, a4, size):
+    """名簿の編集画面の領収書プレビューは、通常の領収書の紙面で4枚印刷も選べる。"""
+    from pypdf import PdfReader
+    import app.services.print_service as print_service
+    from app.database.connection import get_session
+    from app.database.models import CompanySettings
+    from app.ui.project_form import ProjectFormDialog
+    opened = []
+    monkeypatch.setattr(print_service, "open_pdf", opened.append)
+    s = get_session()
+    s.add(CompanySettings(name="テスト商工会議所"))
+    s.commit()
+    s.close()
+    dlg = ProjectFormDialog()
+    qtbot.addWidget(dlg)
+    assert not dlg._a4_chk.isEnabled()          # 請求書では使わない
+    dlg._doc_type.setCurrentIndex(dlg._doc_type.findData("receipt"))
+    assert dlg._a4_chk.isEnabled()
+    dlg._a4_chk.setChecked(a4)
+    monkeypatch.setattr(dlg, "_rows", [_PreviewRow()])
+    dlg._preview()
+    page = PdfReader(opened[0]).pages[0]
+    assert (round(float(page.mediabox.width)),
+            round(float(page.mediabox.height))) == size
+    assert "簡易インボイス" not in page.extract_text()
+    assert "（事業所名）" in page.extract_text()
+
+
+class _PreviewRow:
+    """直接入力した明細行の代わり。"""
+    class _Value:
+        def __init__(self, v):
+            self._v = v
+
+        def value(self):
+            return self._v
+
+        def text(self):
+            return self._v
+
+        def currentData(self):
+            return self._v
+
+    qty_spin, price_spin = _Value(1), _Value(5000)
+    unit_edit, tax_combo = _Value("式"), _Value(10)
+
+    def item_name(self):
+        return "会費"
+
+    def template_id(self):
+        return None

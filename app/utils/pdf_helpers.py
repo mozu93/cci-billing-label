@@ -152,7 +152,8 @@ def generate_and_open(issuance, session, reissue: bool = False,
                       project=None,
                       save_path: str | None = None,
                       commit: bool = True,
-                      receipt_include_copy: bool = True) -> str | None:
+                      receipt_include_copy: bool = True,
+                      receipt_a4: bool = False) -> str | None:
     """発行データのPDFを生成し、open_file=True ならビューアで開く。
 
     一括発行時は open_file=False で生成だけ行い、
@@ -211,10 +212,17 @@ def generate_and_open(issuance, session, reissue: bool = False,
     # 領収書（通常はA5縦・原本+控え、メール添付時はA6横・原本のみ）
     path = save_path or available_pdf_path(
         output_dir, build_pdf_filename(issuance, reissue=reissue))
-    from app.services.pdf.receipt_pdf import generate_receipt_pdf
-    generate_receipt_pdf(issuance, company, path,
-                         seal_image=seal, reissue=reissue,
-                         include_copy=receipt_include_copy)
+    from app.services.pdf.receipt_pdf import (
+        generate_receipt_pdf, generate_receipts_a4_pdf,
+    )
+    if receipt_a4:
+        generate_receipts_a4_pdf([issuance], company, path,
+                                 seal_image=seal, reissue=reissue,
+                                 include_copy=receipt_include_copy)
+    else:
+        generate_receipt_pdf(issuance, company, path,
+                             seal_image=seal, reissue=reissue,
+                             include_copy=receipt_include_copy)
     issuance.pdf_path = path
     if commit:
         session.commit()
@@ -230,6 +238,21 @@ def get_preview_dir():
     """プレビュー PDF の置き場所（実行時データなのでユーザープロファイル配下）。"""
     from app.utils.app_config import CONFIG_DIR
     return CONFIG_DIR / "preview"
+
+
+def new_preview_path() -> str:
+    """プレビュー PDF の保存先を毎回別の名前で返し、古いプレビューは消す。
+
+    同じ名前にすると、ビューアで開いたままのときに上書きできず失敗する。"""
+    from datetime import datetime
+    out_dir = get_preview_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob("preview_*.pdf"):
+        try:
+            old.unlink()
+        except OSError:
+            pass   # ビューアで開いている
+    return str(out_dir / f"preview_{datetime.now():%Y%m%d_%H%M%S_%f}.pdf")
 
 
 def _stamp_watermark(src_path: str, dst_path: str, text: str = "見本") -> None:
@@ -269,26 +292,16 @@ def generate_preview_pdf(session, issuance, subject: str = "", due_date=None,
                          receipt_a4: bool = False) -> str | None:
     """build_preview_issuance() の発行データから、「見本」入りのプレビュー PDF を作る。
 
-    DB には何も書かない。ビューアで開いたままの古いプレビューは上書きできないため
-    毎回別名で作り、削除できる古いプレビューはここで消す。
-    receipt_count・receipt_a4 は簡易インボイスの発行枚数とA4の4面印刷で、
+    DB には何も書かない。
+    receipt_count は簡易インボイスの発行枚数、receipt_a4 は領収書のA4の4面印刷で、
     発行時と同じ組み方にする。
     """
-    from datetime import datetime
     company, bank, seal = get_issuer_for_project(session, None, issuance=issuance)
     if not company:
         return None
 
-    out_dir = get_preview_dir()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for old in out_dir.glob("preview_*.pdf"):
-        try:
-            old.unlink()
-        except OSError:
-            pass   # ビューアで開いている
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    path = str(out_dir / f"preview_{stamp}.pdf")
-    raw_path = str(out_dir / f"raw_{stamp}.pdf")
+    path = new_preview_path()
+    raw_path = f"{path}.raw"
 
     try:
         if issuance.doc_type == "invoice":
@@ -384,22 +397,28 @@ def build_preview_issuance(lines_data: list[dict], doc_type: str):
     )
 
 
-def generate_preview(lines_data: list[dict], doc_type: str, session) -> str | None:
+def generate_preview(lines_data: list[dict], doc_type: str, session,
+                     receipt_include_copy: bool = True,
+                     receipt_a4: bool = False) -> str | None:
     """プレビュー用PDFを一時ファイルに生成して開く（DBには書き込まない）。"""
-    import os
     company, bank = get_company_and_bank(session)
     if not company:
         return None
     seal = get_default_seal(session, company)
-    output_dir = get_pdf_output_dir()
-    path = os.path.join(output_dir, "_preview.pdf")
+    path = new_preview_path()
     issuance = build_preview_issuance(lines_data, doc_type)
+    # 宛名が空の領収書は簡易インボイスの紙面になるので、仮の宛名を入れる
+    issuance.recipient_organization = "（事業所名）"
     if doc_type == "invoice":
         from app.services.pdf.invoice_pdf import generate_invoice_pdf
         generate_invoice_pdf(issuance, company, path, bank, seal_image=seal)
     else:
-        from app.services.pdf.receipt_pdf import generate_receipt_pdf
-        generate_receipt_pdf(issuance, company, path, seal_image=seal)
+        from app.services.pdf.receipt_pdf import (
+            generate_receipt_pdf, generate_receipts_a4_pdf,
+        )
+        generate = generate_receipts_a4_pdf if receipt_a4 else generate_receipt_pdf
+        generate(issuance if not receipt_a4 else [issuance], company, path,
+                 seal_image=seal, include_copy=receipt_include_copy)
     from app.services.print_service import open_pdf
     open_pdf(path)
     return path

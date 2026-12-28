@@ -695,7 +695,7 @@ class IssuanceCounterWidget(QWidget):
                 _idx = self._delivery.findText(_rcp_method)
                 if _idx >= 0:
                     self._delivery.setCurrentIndex(_idx)
-            fmt_note = QLabel("印刷形式：A5縦（固定）")
+            fmt_note = QLabel()
             fmt_note.setStyleSheet("color: #666; font-size: 11px;")
             opts_form.addRow("", fmt_note)
             if self._simplified:
@@ -713,12 +713,22 @@ class IssuanceCounterWidget(QWidget):
                 self._issue_date.setCalendarPopup(True)
                 self._issue_date.setDisplayFormat("yyyy/MM/dd")
                 opts_form.addRow("発行日", self._issue_date)
-                self._copy_chk = QCheckBox("控えを出力する")
-                self._copy_chk.setChecked(_last_rcp.get("include_copy", True))
-                opts_form.addRow("", self._copy_chk)
-                self._a4_chk = QCheckBox("A4用紙に4枚並べて印刷する（A4横・2列×2段）")
-                self._a4_chk.setChecked(_last_rcp.get("a4_four_up", False))
-                opts_form.addRow("", self._a4_chk)
+            self._copy_chk = QCheckBox("控えを出力する")
+            self._copy_chk.setChecked(_last_rcp.get("include_copy", True))
+            opts_form.addRow("", self._copy_chk)
+            self._a4_chk = QCheckBox("A4用紙に4枚並べて印刷する（A4横・2列×2段）")
+            self._a4_chk.setChecked(_last_rcp.get("a4_four_up", False))
+            opts_form.addRow("", self._a4_chk)
+            self._a4_chk.toggled.connect(
+                lambda on: fmt_note.setText(f"印刷形式：{'A4横' if on else 'A5縦'}"))
+            fmt_note.setText(f"印刷形式：{'A4横' if self._a4_chk.isChecked() else 'A5縦'}")
+            if not self._simplified:
+                # メール添付は常にA6横・原本のみなので、印刷のときだけ選べる
+                def _enable_print_opts(method):
+                    for chk in (self._copy_chk, self._a4_chk):
+                        chk.setEnabled(method == "印刷")
+                self._delivery.currentTextChanged.connect(_enable_print_opts)
+                _enable_print_opts(self._delivery.currentText())
         top_row.addWidget(grp_opts, 3)
 
         _cl.addLayout(top_row)
@@ -1428,9 +1438,15 @@ class IssuanceCounterWidget(QWidget):
                           receipt_count=self._count_spin.value(),
                           receipt_a4=self._a4_chk.isChecked())
         else:
-            # 発行時と同じく、メール送付の領収書は控えなし
-            kwargs["receipt_include_copy"] = self._delivery.currentText() != "メール送付"
+            kwargs.update(self._receipt_print_opts())
         return build_preview_issuance(lines_data, self._doc_type_str, **fields), kwargs
+
+    def _receipt_print_opts(self) -> dict:
+        """領収書の紙面の指定。メール添付は控えなし・1面（A6横）で固定。"""
+        if self._delivery.currentText() == "メール送付":
+            return {"receipt_include_copy": False, "receipt_a4": False}
+        return {"receipt_include_copy": self._copy_chk.isChecked(),
+                "receipt_a4": self._a4_chk.isChecked()}
 
     def _preview(self):
         """今の入力内容で「見本」入りの PDF を作って開く。DB には記録しない。"""
@@ -1760,6 +1776,8 @@ class IssuanceCounterWidget(QWidget):
                 "delivery_method": self._delivery.currentText(),
                 "company_id": issuer_company_id,
                 "seal_image_id": seal_image_id,
+                "include_copy": self._copy_chk.isChecked(),
+                "a4_four_up": self._a4_chk.isChecked(),
             }
             _save_cfg(_cfg)
 
@@ -1849,11 +1867,17 @@ class IssuanceCounterWidget(QWidget):
                 recipient_address2=address2,
                 project=get_project_by_id(session, iss.project_id),
             )
+            # メールから印刷に切り替えたときも使うので、画面のチェックをそのまま渡す
+            if doc_type == "receipt":
+                pdf_opts.update(receipt_include_copy=self._copy_chk.isChecked(),
+                                receipt_a4=self._a4_chk.isChecked())
             if _delivery_text == "メール送付":
                 # メール添付用に生成（ビューアで開かない）
+                mail_opts = dict(pdf_opts)
+                if doc_type == "receipt":
+                    mail_opts.update(receipt_include_copy=False, receipt_a4=False)
                 pdf_helpers.generate_and_open(
-                    iss, session, open_file=False,
-                    receipt_include_copy=doc_type != "receipt", **pdf_opts)
+                    iss, session, open_file=False, **mail_opts)
             else:
                 outputted = self._save_print_pdf(session, iss, pdf_opts)
             if _delivery_text == "メール送付":

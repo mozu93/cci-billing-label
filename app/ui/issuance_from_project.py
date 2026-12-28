@@ -1,7 +1,7 @@
 # app/ui/issuance_from_project.py
 import calendar
-import os
-from datetime import date
+import tempfile
+from datetime import date, datetime
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
     QPushButton, QLabel, QHeaderView, QComboBox, QLineEdit, QMessageBox,
@@ -195,6 +195,17 @@ class IssuanceFromProjectWidget(QWidget):
             "一括PDF＋個別PDF", "merged")
         self._pdf_output_combo.setToolTip(
             "個別PDFでは、各事業所を設定済みのファイル名で保存します。")
+        if self._doc_type == "receipt":
+            self._copy_chk = QCheckBox("控えを出力する")
+            self._copy_chk.setChecked(True)
+            self._show_person_chk = QCheckBox(
+                "役職・氏名を印字して「様」（外すと事業所名のみ「御中」）")
+            self._show_person_chk.setChecked(True)
+            self._show_person_chk.setToolTip(
+                "氏名が未登録の行は、事業所名のみ「御中」になります。")
+            self._a4_chk = QCheckBox("A4用紙に4枚並べて印刷する")
+            self._a4_chk.setToolTip(
+                "A4横・2列×2段。発行する領収書を、1つのPDFに詰めて並べます。")
         btn_filename = QPushButton("ファイル名設定…")
         btn_filename.setToolTip(
             "PDFファイル名に事業所名・発行日・管理番号・請求金額を設定します。")
@@ -236,9 +247,13 @@ class IssuanceFromProjectWidget(QWidget):
             lb.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             return lb
 
-        # 発行方法と支払期日（発行日）は発行のたびに「発行する」のダイアログで決める。
-        # 部品は発行処理が値を読むので残し、画面には出さない
-        for hidden in (self._delivery_combo, date_edit):
+        # 発行方法と支払期日は発行のたびに「発行する」のダイアログで決める。
+        # 部品は発行処理が値を読むので残し、画面には出さない。
+        # 領収書の発行日は、イベントの事前準備で先の日付にするので画面下部に出す
+        hidden_fields = [self._delivery_combo]
+        if self._doc_type == "invoice":
+            hidden_fields.append(date_edit)
+        for hidden in hidden_fields:
             hidden.setParent(self)
             hidden.setVisible(False)
         grid.addWidget(_lbl("発行元："), 0, 0)
@@ -260,6 +275,14 @@ class IssuanceFromProjectWidget(QWidget):
             opts.addWidget(self._show_person_chk)
             opts.addStretch()
             grid.addLayout(opts, 2, 1, 1, 3)
+        else:
+            opts = QHBoxLayout()
+            opts.addWidget(self._copy_chk)
+            opts.addSpacing(12)
+            opts.addWidget(self._a4_chk)
+            opts.addStretch()
+            grid.addLayout(opts, 2, 1, 1, 3)
+            grid.addWidget(self._show_person_chk, 3, 1, 1, 3)
         grid.setColumnStretch(4, 1)
         self._settings_panel.setVisible(False)
         box_layout.addWidget(self._settings_panel)
@@ -273,6 +296,20 @@ class IssuanceFromProjectWidget(QWidget):
         if self._doc_type == "invoice":
             self._window_envelope_chk.toggled.connect(self._update_settings_summary)
             self._show_person_chk.toggled.connect(self._update_settings_summary)
+        else:
+            self._copy_chk.toggled.connect(self._update_settings_summary)
+            self._a4_chk.toggled.connect(self._on_a4_toggled)
+            self._show_person_chk.toggled.connect(self._update_settings_summary)
+
+        # ── 件名を選ぶまでの案内（件名が「すべて」の間だけ出す） ─────────────
+        self._guide_label = QLabel(
+            f"① 上の「件名」を選ぶ　→　② 行にチェック　→　③ プレビュー・{label}を発行"
+            "（行をダブルクリックしても件名を選べます）")
+        self._guide_label.setWordWrap(True)
+        self._guide_label.setStyleSheet(
+            "background: #FEF3C7; color: #92400E; border: 1px solid #F59E0B;"
+            " border-radius: 6px; padding: 6px 10px; font-weight: bold;")
+        layout.addWidget(self._guide_label)
 
         # ── 一覧の操作（検索 / Excel）：一覧のすぐ上 ─────────────────────
         tools_row = QHBoxLayout()
@@ -325,17 +362,26 @@ class IssuanceFromProjectWidget(QWidget):
         self._btn_preview.setFixedHeight(44)
         self._btn_preview.setMinimumWidth(220)
         self._btn_preview.setStyleSheet(
-            "font-size: 14px; font-weight: bold; color: #1D4ED8;"
-            " background: white; border: 2px solid #1D4ED8; border-radius: 6px;")
+            "QPushButton { font-size: 14px; font-weight: bold; color: #1D4ED8;"
+            " background: white; border: 2px solid #1D4ED8; border-radius: 6px; }"
+            "QPushButton:disabled { color: #94A3B8; border-color: #CBD5E1;"
+            " background: #F1F5F9; }")
         self._btn_preview.clicked.connect(self._preview_checked)
         self._btn_issue = QPushButton(f"チェックした{label}を発行する")
         self._btn_issue.setFixedHeight(44)
         self._btn_issue.setStyleSheet(
-            "font-size: 14px; font-weight: bold;"
-            " background: #2563EB; color: white; border-radius: 6px;")
+            "QPushButton { font-size: 14px; font-weight: bold;"
+            " background: #2563EB; color: white; border-radius: 6px; }"
+            "QPushButton:disabled { background: #94A3B8; }")
         self._btn_issue.clicked.connect(self._issue_checked)
         bottom_row = QHBoxLayout()
         bottom_row.setSpacing(8)
+        if self._doc_type == "receipt":
+            self._issued_date.setFixedHeight(32)
+            self._issued_date.setToolTip(
+                "領収書に印字する日付。イベント当日などの先の日付も指定できます。")
+            bottom_row.addWidget(QLabel("発行日："))
+            bottom_row.addWidget(self._issued_date)
         bottom_row.addWidget(self._btn_preview)
         bottom_row.addWidget(self._btn_issue, 1)
         layout.addLayout(bottom_row)
@@ -350,6 +396,11 @@ class IssuanceFromProjectWidget(QWidget):
         self._settings_panel.setVisible(visible)
         self._btn_settings_toggle.setText("▲ 閉じる" if visible else "▼ 変更")
 
+    def _on_a4_toggled(self, on: bool):
+        # 4枚並べるときは1つのPDFに詰めるので、個別/一括の選択は使わない
+        self._pdf_output_combo.setEnabled(not on)
+        self._update_settings_summary()
+
     def _update_settings_summary(self, *_):
         """発行の設定を1行の要約にする。閉じていても設定値を確認できるように。"""
         def _name(combo):
@@ -358,8 +409,16 @@ class IssuanceFromProjectWidget(QWidget):
         parts = [f"発行元：{_name(self._issuer_combo)}"]
         parts.append(f"口座：{_name(self._bank_combo)}")
         parts.append(f"印鑑：{_name(self._seal_combo)}")
-        parts.append("個別PDF" if self._pdf_output_combo.currentData() == "individual"
-                     else "一括PDF＋個別PDF")
+        if self._doc_type == "receipt" and self._a4_chk.isChecked():
+            parts.append("A4に4枚")
+        else:
+            parts.append("個別PDF" if self._pdf_output_combo.currentData() == "individual"
+                         else "一括PDF＋個別PDF")
+        if self._doc_type == "receipt" and not self._copy_chk.isChecked():
+            parts.append("控えなし")
+        if self._doc_type == "receipt":
+            parts.append("役職・氏名＋様" if self._show_person_chk.isChecked()
+                         else "事業所名のみ御中")
         if self._doc_type == "invoice":
             if self._window_envelope_chk.isChecked():
                 parts.append("窓あき封筒")
@@ -578,10 +637,8 @@ class IssuanceFromProjectWidget(QWidget):
                     self._due_date.setDate(QDate(d.year, d.month, d.day))
             finally:
                 session.close()
-        for btn in (self._btn_issue, self._btn_preview,
-                    self._btn_export_xlsx, self._btn_import_xlsx):
-            btn.setEnabled(not is_all)
-        self._btn_issue.setToolTip("件名を選択すると発行できます" if is_all else "")
+        # ボタンは無効にせず、押されたら件名を選ぶよう案内する（_need_project）
+        self._guide_label.setVisible(is_all)
         self._refresh_issue_permission()
         self._setup_table_columns()
         self._select_project_issuer(project_id)
@@ -893,8 +950,21 @@ class IssuanceFromProjectWidget(QWidget):
 
     _XLSX_FIXED_HEADERS = ["ID", "会員番号", "事業所名", "フリガナ", "代表者名"]
 
+    def _need_project(self) -> bool:
+        """件名が未選択なら、理由と次の操作を案内して True を返す。"""
+        if self._proj_combo.currentData() is not None:
+            return False
+        QMessageBox.information(
+            self, "件名を選んでください",
+            "先に画面上部の「件名」で名簿を選んでください。\n"
+            "一覧の行をダブルクリックしても、その名簿に切り替わります。")
+        self._proj_combo.showPopup()
+        return True
+
     def _export_excel(self):
         """表示中の名簿＋項目ごとの単価・数量をExcelに出力する。"""
+        if self._need_project():
+            return
         project_id = self._proj_combo.currentData()
         if project_id is None:
             QMessageBox.information(self, "案件未選択", "件名を選択してください。")
@@ -987,6 +1057,8 @@ class IssuanceFromProjectWidget(QWidget):
 
     def _import_excel(self):
         """Excel出力で編集したファイルを読み込み、数量とチェックを画面に反映する。"""
+        if self._need_project():
+            return
         if self._table.rowCount() == 0:
             QMessageBox.information(self, "対象なし", "表示中の名簿がありません。")
             return
@@ -1156,6 +1228,10 @@ class IssuanceFromProjectWidget(QWidget):
         if self._doc_type == "invoice":
             self._window_envelope_chk.setChecked(cfg.get("window_envelope", False))
             self._show_person_chk.setChecked(cfg.get("show_person", True))
+        else:
+            self._copy_chk.setChecked(cfg.get("receipt_include_copy", True))
+            self._a4_chk.setChecked(cfg.get("receipt_a4_four_up", False))
+            self._show_person_chk.setChecked(cfg.get("receipt_show_person", True))
         output_mode = cfg.get("pdf_output_mode", "individual")
         output_idx = self._pdf_output_combo.findData(output_mode)
         if output_idx >= 0:
@@ -1165,6 +1241,8 @@ class IssuanceFromProjectWidget(QWidget):
 
     def _preview_checked(self):
         """選択行の現在値でPDFを生成する（IssuanceはDBへ保存しない）。"""
+        if self._need_project():
+            return
         rows = self._checked_rows()
         if len(rows) != 1:
             QMessageBox.information(
@@ -1179,7 +1257,7 @@ class IssuanceFromProjectWidget(QWidget):
         session = get_session()
         try:
             from app.utils.pdf_helpers import (
-                build_preview_issuance, generate_and_open, get_pdf_output_dir,
+                build_preview_issuance, generate_and_open, new_preview_path,
             )
             project_id = self._proj_combo.currentData()
             project = get_project_by_id(session, project_id)
@@ -1218,6 +1296,11 @@ class IssuanceFromProjectWidget(QWidget):
             issuance.company_settings_id = self._issuer_combo.currentData()
             issuance.bank_account_id = self._bank_combo.currentData()
             issuance.seal_image_id = self._seal_combo.currentData()
+            if self._doc_type == "receipt":
+                qd = self._issued_date.date()
+                issuance.issued_at = datetime(qd.year(), qd.month(), qd.day())
+                self._apply_receipt_recipient(
+                    issuance, self._show_person_chk.isChecked())
             if self._doc_type == "invoice":
                 issuance.show_recipient_person = self._show_person_chk.isChecked()
                 qd = self._due_date.date()
@@ -1226,13 +1309,13 @@ class IssuanceFromProjectWidget(QWidget):
             else:
                 due_date = None
                 window_envelope = False
-            safe_name = "".join(c for c in (member.organization_name or member.representative_name or "preview")
-                                if c not in '\\/:*?"<>|')
-            path = os.path.join(get_pdf_output_dir(), f"_preview_{safe_name}.pdf")
+            path = new_preview_path()
             result = generate_and_open(
                 issuance, session, due_date=due_date, open_file=True,
                 save_path=path, window_envelope=window_envelope,
                 project=project, commit=False,
+                # 発行方法は「発行する」のときに選ぶので、プレビューは印刷の紙面を出す
+                **self._receipt_print_opts("印刷"),
             )
             if not result:
                 QMessageBox.warning(self, "プレビュー不可", "発行元情報が設定されていません。")
@@ -1241,6 +1324,26 @@ class IssuanceFromProjectWidget(QWidget):
         finally:
             session.rollback()
             session.close()
+
+    @staticmethod
+    def _apply_receipt_recipient(issuance, show_person: bool) -> None:
+        """領収書の宛名の形を決める（請求書と同じ）。
+
+        役職・氏名を印字するなら「様」、事業所名のみなら「御中」。"""
+        org = (issuance.recipient_organization or "").strip()
+        person = (issuance.recipient_name or "").strip()
+        issuance.show_recipient_person = show_person
+        issuance.recipient_honorific = (
+            "御中" if org and not (show_person and person) else "様")
+
+    def _receipt_print_opts(self, delivery: str) -> dict:
+        """領収書の紙面の指定（請求書では空）。メール添付は控えなし・1面で固定。"""
+        if self._doc_type != "receipt":
+            return {}
+        if delivery == "メール送付":
+            return {"receipt_include_copy": False, "receipt_a4": False}
+        return {"receipt_include_copy": self._copy_chk.isChecked(),
+                "receipt_a4": self._a4_chk.isChecked()}
 
     def _do_issue_rows(self, rows: list[tuple[int, tuple]]) -> list[str]:
         """rows = [(row_idx, (pm_id, inv_id, rcp_id)), ...] を発行して PDF 生成。
@@ -1251,12 +1354,21 @@ class IssuanceFromProjectWidget(QWidget):
         """
         from app.utils.app_config import get_config as _gcfg, save_config as _scfg
         _cfg = _gcfg()
+        # 請求書・領収書の画面で共有するので、もう一方の画面の項目は残す
         _cfg["last_issuance_from_project"] = {
+            **_cfg.get("last_issuance_from_project", {}),
             "delivery_method": self._delivery_combo.currentText(),
-            "window_envelope": self._window_envelope_chk.isChecked() if self._doc_type == "invoice" else False,
-            "show_person": self._show_person_chk.isChecked() if self._doc_type == "invoice" else True,
             "pdf_output_mode": self._pdf_output_combo.currentData(),
         }
+        if self._doc_type == "invoice":
+            _cfg["last_issuance_from_project"].update(
+                window_envelope=self._window_envelope_chk.isChecked(),
+                show_person=self._show_person_chk.isChecked())
+        else:
+            _cfg["last_issuance_from_project"].update(
+                receipt_show_person=self._show_person_chk.isChecked(),
+                receipt_include_copy=self._copy_chk.isChecked(),
+                receipt_a4_four_up=self._a4_chk.isChecked())
         _scfg(_cfg)
 
         project_id = self._proj_combo.currentData()
@@ -1293,6 +1405,7 @@ class IssuanceFromProjectWidget(QWidget):
             show_recipient_person = self._show_person_chk.isChecked()
         else:
             from datetime import datetime as _dt
+            show_recipient_person = self._show_person_chk.isChecked()
             qd = self._issued_date.date()
             receipt_issued_at = _dt(qd.year(), qd.month(), qd.day())
 
@@ -1311,7 +1424,12 @@ class IssuanceFromProjectWidget(QWidget):
         issued_issuances = []
         pdf_paths = []
         notify_items = []
-        open_each = len(targets) == 1 and delivery != "メール送付"
+        print_opts = self._receipt_print_opts(delivery)
+        # A4に4枚：行ごとのPDFは作業用の場所に作って発行できることを確かめ、
+        # 最後に全件を1つのPDFに詰めて保存先へ出す
+        four_up = print_opts.get("receipt_a4", False)
+        work_dir = tempfile.TemporaryDirectory() if four_up else None
+        open_each = len(targets) == 1 and delivery != "メール送付" and not four_up
         try:
             from app.utils.pdf_helpers import generate_and_open, merge_and_open
             for pm_id, issuance_id, quantities, unit_prices in targets:
@@ -1360,6 +1478,8 @@ class IssuanceFromProjectWidget(QWidget):
                     iss.seal_image_id = self._seal_combo.currentData()
                     if doc_type == "invoice":
                         iss.show_recipient_person = show_recipient_person
+                    else:
+                        self._apply_receipt_recipient(iss, show_recipient_person)
                     # 旧データを再出力する場合も、現在の名簿NO.をファイル名に利用する。
                     if (iss.roster_no or "") != (pm.roster_no or ""):
                         iss.roster_no = pm.roster_no or ""
@@ -1385,7 +1505,8 @@ class IssuanceFromProjectWidget(QWidget):
                                 available_pdf_path, build_pdf_filename,
                             )
                             _pdf_save_path = available_pdf_path(
-                                save_dir, build_pdf_filename(iss))
+                                work_dir.name if four_up else save_dir,
+                                build_pdf_filename(iss))
                         else:
                             _pdf_save_path = None
                         path = generate_and_open(iss, session, due_date=due_date,
@@ -1394,10 +1515,7 @@ class IssuanceFromProjectWidget(QWidget):
                                                  window_envelope=window_envelope,
                                                  project=_proj,
                                                  commit=False,
-                                                 receipt_include_copy=not (
-                                                     delivery == "メール送付"
-                                                     and doc_type == "receipt"
-                                                 ))
+                                                 **print_opts)
                         if not path:
                             raise RuntimeError("発行元情報が設定されていません。")
                         session.commit()
@@ -1432,6 +1550,16 @@ class IssuanceFromProjectWidget(QWidget):
                 # 送らずに準備中へ戻した分は、上長への発行通知にも含めない
                 notify_items = [n for n in notify_items
                                 if n["doc_number"] not in reverted]
+            elif four_up and issued_issuances:
+                try:
+                    self._save_four_up_pdf(
+                        session, [item[0] for item in issued_issuances],
+                        save_dir, print_opts["receipt_include_copy"])
+                except Exception as e:
+                    session.rollback()
+                    errors.append(
+                        "A4のPDF作成に失敗しました。発行は記録されているので、"
+                        f"再発行タブから出力してください（{e}）")
             elif (len(pdf_paths) > 1
                   and self._pdf_output_combo.currentData() == "merged"):
                 # 一括発行：個別に開かず1つに結合して開く（連続印刷用）
@@ -1444,7 +1572,29 @@ class IssuanceFromProjectWidget(QWidget):
                 open_external(save_dir)
         finally:
             session.close()
+            if work_dir:
+                work_dir.cleanup()
         return errors, notify_items
+
+    def _save_four_up_pdf(self, session, issuances: list, save_dir: str,
+                          include_copy: bool) -> None:
+        """領収書をA4に4面で詰めた1つのPDFを保存して開く。"""
+        from app.services.pdf.receipt_pdf import generate_receipts_a4_pdf
+        from app.services.print_service import open_pdf
+        from app.utils import pdf_helpers
+        first, last = issuances[0], issuances[-1]
+        # 発行元・印鑑は画面で選んだものが全件に入っている
+        company, _bank, seal = pdf_helpers.get_issuer_for_project(
+            session, get_project_by_id(session, first.project_id), issuance=first)
+        filename = (pdf_helpers.build_pdf_filename(first) if len(issuances) == 1
+                    else f"{first.doc_number}-{last.doc_number}_A4.pdf")
+        path = pdf_helpers.available_pdf_path(save_dir, filename)
+        generate_receipts_a4_pdf(issuances, company, path, seal_image=seal,
+                                 include_copy=include_copy)
+        for iss in issuances:
+            iss.pdf_path = path
+        session.commit()
+        open_pdf(path)
 
     def _send_issue_emails(self, issued_issuances: list, errors: list[str]) -> list[str]:
         """発行方法「メール送付」で発行した分を、確認1回で一括送信する。
@@ -1603,7 +1753,7 @@ class IssuanceFromProjectWidget(QWidget):
                 finally:
                     session.close()
         else:
-            doc_date = date.today()
+            doc_date = self._issued_date.date().toPyDate()
         dlg = batch_issue_confirm_dialog.BatchIssueConfirmDialog(
             self, count=count, doc_type=self._doc_type,
             delivery=self._delivery_combo.currentText(), doc_date=doc_date)
@@ -1674,6 +1824,8 @@ class IssuanceFromProjectWidget(QWidget):
         return content, "\n".join(head + lines)
 
     def _issue_checked(self):
+        if self._need_project():
+            return
         if not may_issue():
             QMessageBox.warning(self, "発行できません", ISSUE_DENIED)
             return
